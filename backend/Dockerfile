@@ -10,7 +10,7 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY src ./src
 
 # Create persistent mount target directories owned by non-root node user
-RUN mkdir -p /app/storage/uploads /app/storage/backups /app/data \
+RUN mkdir -p /app/storage/uploads /app/storage/backups /app/storage/restored /app/data \
   && chown -R node:node /app
 
 USER node

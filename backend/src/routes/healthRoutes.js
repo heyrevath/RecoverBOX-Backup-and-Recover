@@ -132,11 +132,30 @@ async function getFilesystemCapacity(targetPath) {
   }
 }
 
+function findLongestMountEntry(targetPath, entries) {
+  const resolved = path.resolve(targetPath)
+  let best = null
+  for (const entry of entries) {
+    if (!entry.mountPoint) continue
+    if (isSubPath(resolved, entry.mountPoint)) {
+      if (!best || entry.mountPoint.length > best.mountPoint.length) {
+        best = entry
+      }
+    }
+  }
+  return best
+}
+
+function isBlockDeviceSource(source) {
+  return typeof source === 'string' && source.startsWith('/dev/')
+}
+
 export async function detectStorageEnvironment({
   platform = process.platform,
   ebsMountPath = process.env.EBS_MOUNT_PATH || '/srv/app-data',
   uploadDir = config.uploadDir,
   backupDir = config.backupDir,
+  restoredDir = config.recoveryStagingDir,
   dataDir = config.dataDir,
   readMounts = () => fs.readFile('/proc/mounts', 'utf8'),
 } = {}) {
@@ -188,14 +207,28 @@ export async function detectStorageEnvironment({
       }
     }
 
+    const rootEntry = entries.find((e) => e.mountPoint === '/') || null
+    const hostRootSources = new Set(
+      entries
+        .filter((e) => e.mountPoint === '/' || e.mountPoint === '/etc/hosts' || e.mountPoint === '/etc/resolv.conf' || e.mountPoint === '/etc/hostname')
+        .map((e) => e.source)
+        .filter((s) => isBlockDeviceSource(s))
+    )
+
     const ebsEntry = entries.find((e) => e.mountPoint === ebsMountPath)
-    const ebsMounted = Boolean(ebsEntry && BLOCK_EBS_FSTYPES.has(ebsEntry.fsType))
-    const dirsMapped =
+    const directEbsMounted = Boolean(
+      ebsEntry &&
+      BLOCK_EBS_FSTYPES.has(ebsEntry.fsType) &&
+      isBlockDeviceSource(ebsEntry.source) &&
+      !hostRootSources.has(ebsEntry.source)
+    )
+    const dirsMappedToEbsMount =
       isSubPath(uploadDir, ebsMountPath) &&
       isSubPath(backupDir, ebsMountPath) &&
+      isSubPath(restoredDir, ebsMountPath) &&
       isSubPath(dataDir, ebsMountPath)
 
-    if (ebsMounted && dirsMapped) {
+    if (directEbsMounted && dirsMappedToEbsMount) {
       return {
         platform,
         environment: 'ec2-ebs',
@@ -211,9 +244,43 @@ export async function detectStorageEnvironment({
       }
     }
 
+    // In Docker on EC2, host subdirectories of /srv/app-data are bind-mounted to /app/storage/* and /app/data.
+    const appDirEntries = [uploadDir, backupDir, restoredDir, dataDir].map((dir) =>
+      findLongestMountEntry(dir, entries)
+    )
+    const allHaveBlockFs = appDirEntries.every(
+      (e) => e && BLOCK_EBS_FSTYPES.has(e.fsType) && isBlockDeviceSource(e.source)
+    )
+    const uniqueAppSources = new Set(appDirEntries.map((e) => e?.source).filter(Boolean))
+    const sharedAppSource = uniqueAppSources.size === 1 ? [...uniqueAppSources][0] : null
+    const distinctFromRoot = Boolean(
+      sharedAppSource &&
+      (!rootEntry || sharedAppSource !== rootEntry.source) &&
+      !hostRootSources.has(sharedAppSource)
+    )
+
+    if (allHaveBlockFs && distinctFromRoot) {
+      const fsType = appDirEntries[0].fsType
+      return {
+        platform,
+        environment: 'ec2-ebs',
+        label: 'Primary EBS Storage',
+        isEbs: true,
+        capacitySource: `EBS filesystem statistics (${fsType})`,
+        ebs: {
+          mountPath: ebsMountPath,
+          mounted: true,
+          directoriesMapped: true,
+          warning: null,
+        },
+      }
+    }
+
+    const ebsMounted = directEbsMounted || Boolean(allHaveBlockFs && distinctFromRoot)
+    const dirsMapped = dirsMappedToEbsMount || Boolean(allHaveBlockFs && distinctFromRoot)
     const warning = !ebsMounted
-      ? `EBS mount "${ebsMountPath}" is not mounted. Storage is reported conservatively as non-EBS.`
-      : `Application directories (UPLOAD_DIR, BACKUP_DIR, DATA_DIR) are not mapped under "${ebsMountPath}".`
+      ? `EBS mount "${ebsMountPath}" is not mounted on a dedicated block device. Storage is reported conservatively as non-EBS.`
+      : `Application directories (UPLOAD_DIR, BACKUP_DIR, RECOVERY_STAGING_DIR, DATA_DIR) are not mapped under "${ebsMountPath}".`
 
     return {
       platform,
