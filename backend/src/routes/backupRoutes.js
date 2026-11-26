@@ -6,6 +6,7 @@ import { config } from '../config/env.js'
 import { metadataStore } from '../services/metadataStore.js'
 import { localStorageService } from '../services/localStorageService.js'
 import { s3BackupService } from '../services/aws/s3BackupService.js'
+import { activityLogService } from '../services/activityLogService.js'
 
 const router = Router()
 
@@ -108,6 +109,15 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
         retentionDays: parsedRetention,
       })
 
+      await activityLogService.recordActivity({
+        type: 'backup',
+        level: 'info',
+        action: 'backup_initiated',
+        message: `Initiated S3 backup "${backupName}" (${files.length} file(s)).`,
+        resource: backupId,
+        user: req.user?.id || 'admin',
+      })
+
       // Run multipart S3 upload asynchronously while updating persistent status/progress
       setImmediate(async () => {
         try {
@@ -137,10 +147,28 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
             manifestKey: s3Result.manifestKey,
             completedAt: new Date().toISOString(),
           })
+
+          await activityLogService.recordActivity({
+            type: 'backup',
+            level: 'info',
+            action: 'backup_completed',
+            message: `Completed S3 backup "${backupName}" (${s3Result.fileCount} file(s), ${s3Result.totalBytes} bytes).`,
+            resource: backupId,
+            user: req.user?.id || 'admin',
+          })
         } catch (awsErr) {
           await metadataStore.updateBackup(backupId, {
             status: 'failed',
             error: awsErr.message,
+          })
+
+          await activityLogService.recordActivity({
+            type: 'backup',
+            level: 'high',
+            action: 'backup_failed',
+            message: `S3 backup "${backupName}" failed: ${awsErr.message}`,
+            resource: backupId,
+            user: req.user?.id || 'admin',
           })
         }
       })
@@ -169,6 +197,15 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
       createdAt: new Date().toISOString(),
       completedAt: new Date().toISOString(),
       retentionDays: parsedRetention,
+    })
+
+    await activityLogService.recordActivity({
+      type: 'backup',
+      level: 'info',
+      action: 'backup_completed',
+      message: `Completed local snapshot "${backupName}" (${snapshot.fileCount} file(s), ${snapshot.totalBytes} bytes).`,
+      resource: backupId,
+      user: req.user?.id || 'admin',
     })
 
     res.status(201).json({ backup: record })
@@ -222,6 +259,15 @@ router.post('/:id/verify', mutationLimiter, authorize(['admin']), async (req, re
         },
       })
 
+      await activityLogService.recordActivity({
+        type: 'backup',
+        level: verification.verified ? 'info' : 'high',
+        action: 'backup_verified',
+        message: `Verified S3 backup "${persisted.name}": ${verification.verified ? 'PASSED' : 'FAILED'} (${verification.checkedFiles} file(s) checked).`,
+        resource: persisted.id,
+        user: req.user?.id || 'admin',
+      })
+
       return res.json({
         verification,
         backup: persisted,
@@ -251,6 +297,15 @@ router.post('/:id/verify', mutationLimiter, authorize(['admin']), async (req, re
       },
     })
 
+    await activityLogService.recordActivity({
+      type: 'backup',
+      level: verification.verified ? 'info' : 'high',
+      action: 'backup_verified',
+      message: `Verified backup "${existing.name}": ${verification.verified ? 'PASSED' : 'FAILED'} (${verification.checkedFiles} file(s) checked).`,
+      resource: existing.id,
+      user: req.user?.id || 'admin',
+    })
+
     res.json({
       verification,
       backup: updatedBackup || existing,
@@ -278,6 +333,15 @@ router.delete('/:id', authorize(['admin']), async (req, res, next) => {
     }
 
     await metadataStore.removeBackup(existing.id)
+
+    await activityLogService.recordActivity({
+      type: 'backup',
+      level: 'medium',
+      action: 'backup_deleted',
+      message: `Deleted backup "${existing.name}".`,
+      resource: existing.id,
+      user: req.user?.id || 'admin',
+    })
 
     res.json({
       message: `Deleted backup ${existing.name}`,

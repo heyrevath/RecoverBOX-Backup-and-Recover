@@ -2,9 +2,10 @@
 
 export type BackupStatus  = 'completed' | 'running' | 'failed' | 'pending'
 export type RecoveryStatus = 'completed' | 'in-progress' | 'partial' | 'failed' | 'interrupted' | 'pending'
-export type RecoveryConflictPolicy = 'skip' | 'rename' | 'overwrite'
+export type RecoveryConflictPolicy = 'skip' | 'rename' | 'overwrite' | 'isolate'
+export type RecoveryDestinationMode = 'staging' | 'primary'
 export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info'
-export type LogType = 'backup' | 'recovery' | 'system' | 'application'
+export type LogType = 'document' | 'backup' | 'recovery' | 'system' | 'application'
 export type InstanceState = 'running' | 'stopped' | 'pending' | 'terminated'
 export type AlarmState = 'OK' | 'ALARM' | 'INSUFFICIENT_DATA'
 
@@ -129,6 +130,7 @@ export interface RecoveryJob {
   id: string
   backupId: string
   backupName: string
+  destinationMode?: RecoveryDestinationMode
   targetDir?: string
   targetResource?: string
   conflictPolicy?: RecoveryConflictPolicy
@@ -142,9 +144,17 @@ export interface RecoveryJob {
   skippedFileCount?: number
   failedFileCount?: number
   restoredBytes?: number
-  restoredFiles?: Array<{ id: string; originalName: string; storedFilename: string; size: number; sha256: string; action: string }>
+  restoredFiles?: Array<{ id: string; originalName: string; storedFilename: string; restoredPath?: string; size: number; sha256: string; action: string }>
   skippedFiles?: Array<{ fileId: string | null; originalName: string; reason: string }>
   failedFiles?: Array<{ fileId: string | null; originalName: string; key: string; error: string }>
+  postRestoreVerification?: {
+    verified: boolean
+    expectedFileCount: number
+    verifiedFileCount: number
+    missingFiles: Array<{ originalName: string; reason: string }>
+    mismatchedFiles: Array<{ originalName: string; reason: string }>
+    verifiedAt: string
+  } | null
   errors?: string[]
 }
 
@@ -171,6 +181,7 @@ export interface ActivityLog {
   id: string
   type: LogType
   level: Severity
+  action?: string
   message: string
   resource: string
   user: string

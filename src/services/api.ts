@@ -8,9 +8,27 @@ export const apiClient = axios.create({
   headers: { 'Content-Type': 'application/json' },
 })
 
+export const authService = {
+  getToken: () => localStorage.getItem('rb_token') || import.meta.env.VITE_API_AUTH_TOKEN || '',
+  hasStoredToken: () => Boolean(localStorage.getItem('rb_token')),
+  setToken: (token: string) => {
+    localStorage.setItem('rb_token', token.trim())
+    window.dispatchEvent(new Event('rb-auth-changed'))
+  },
+  clearToken: () => {
+    localStorage.removeItem('rb_token')
+    window.dispatchEvent(new Event('rb-auth-changed'))
+  },
+  verifyToken: (token: string) =>
+    axios.get(`${baseURL}/files`, {
+      timeout: 10000,
+      headers: { Authorization: `Bearer ${token.trim()}` },
+    }),
+}
+
 // Request interceptor — attach auth token when available
 apiClient.interceptors.request.use((config) => {
-  const token = localStorage.getItem('rb_token') || import.meta.env.VITE_API_AUTH_TOKEN
+  const token = authService.getToken()
   if (token) config.headers.Authorization = `Bearer ${token}`
   return config
 })
@@ -19,6 +37,9 @@ apiClient.interceptors.request.use((config) => {
 apiClient.interceptors.response.use(
   (res) => res,
   (err) => {
+    if (err?.response?.status === 401) {
+      window.dispatchEvent(new Event('rb-auth-unauthorized'))
+    }
     console.error('[API Error]', err?.response?.data || err.message)
     return Promise.reject(err)
   }
@@ -36,8 +57,9 @@ export const backupService = {
 
 export const recoveryService = {
   listBackups: () => apiClient.get('/recovery/backups'),
-  preview:     (backupId: string) => apiClient.get(`/recovery/${backupId}/preview`),
-  restore:     (backupId: string, payload: { conflictPolicy: string; confirmOverwrite?: boolean; allowUnverified?: boolean }) =>
+  preview:     (backupId: string, destinationMode: 'staging' | 'primary' = 'staging') =>
+    apiClient.get(`/recovery/${backupId}/preview`, { params: { destinationMode } }),
+  restore:     (backupId: string, payload: { conflictPolicy?: string; confirmOverwrite?: boolean; allowUnverified?: boolean; destinationMode?: 'staging' | 'primary' }) =>
     apiClient.post(`/recovery/${backupId}/restore`, payload),
   history:     () => apiClient.get('/recovery/history'),
   jobStatus:   (recoveryId: string) => apiClient.get(`/recovery/history/${recoveryId}`),

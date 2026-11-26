@@ -20,16 +20,23 @@ function normalizePrefix(value, fallback) {
 export const config = {
   port: Number(process.env.PORT) || 4000,
   nodeEnv: process.env.NODE_ENV || 'development',
-  corsOrigins: (process.env.CORS_ORIGIN || 'http://localhost:5173,http://localhost:5174')
+  corsOrigins: (
+    process.env.CORS_ORIGIN ||
+    'http://localhost:5173,http://localhost:5174,http://localhost:8080,http://127.0.0.1:5173,http://127.0.0.1:8080'
+  )
     .split(',')
     .map((o) => o.trim())
-    .filter(Boolean),
+    .filter((o) => Boolean(o) && o !== '*'),
 
   storageMode,
   uploadDir: path.resolve(backendRoot, process.env.UPLOAD_DIR || './storage/uploads'),
   recoveryDir: path.resolve(
     backendRoot,
     process.env.RECOVERY_DIR || process.env.UPLOAD_DIR || './storage/uploads'
+  ),
+  recoveryStagingDir: path.resolve(
+    backendRoot,
+    process.env.RECOVERY_STAGING_DIR || './storage/restored'
   ),
   backupDir: path.resolve(backendRoot, process.env.BACKUP_DIR || './storage/backups'),
   dataDir: path.resolve(backendRoot, process.env.DATA_DIR || './data'),

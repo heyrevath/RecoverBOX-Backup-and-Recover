@@ -20,6 +20,7 @@ import type {
   RecoveryPreview,
   RecoveryJob,
   RecoveryConflictPolicy,
+  RecoveryDestinationMode,
 } from '../types'
 
 function formatBytes(bytes?: number | null): string {
@@ -47,6 +48,7 @@ export default function RecoveryPage() {
 
   const [verifyingId, setVerifyingId] = useState<string | null>(null)
   const [showConfirmModal, setShowConfirmModal] = useState(false)
+  const [destinationMode, setDestinationMode] = useState<RecoveryDestinationMode>('staging')
   const [conflictPolicy, setConflictPolicy] = useState<RecoveryConflictPolicy>('skip')
   const [confirmOverwrite, setConfirmOverwrite] = useState(false)
   const [allowUnverified, setAllowUnverified] = useState(false)
@@ -88,7 +90,7 @@ export default function RecoveryPage() {
     loadDiscoveryAndHistory()
   }, [loadDiscoveryAndHistory])
 
-  const loadPreview = useCallback(async (backupId: string) => {
+  const loadPreview = useCallback(async (backupId: string, mode: RecoveryDestinationMode = destinationMode) => {
     if (!backupId) {
       setPreview(null)
       return
@@ -96,7 +98,7 @@ export default function RecoveryPage() {
     setIsLoadingPreview(true)
     setPreviewError(null)
     try {
-      const res = await recoveryService.preview(backupId)
+      const res = await recoveryService.preview(backupId, mode)
       setPreview(res.data || null)
     } catch (err: any) {
       setPreview(null)
@@ -104,11 +106,11 @@ export default function RecoveryPage() {
     } finally {
       setIsLoadingPreview(false)
     }
-  }, [])
+  }, [destinationMode])
 
   useEffect(() => {
-    loadPreview(selectedBackupId)
-  }, [selectedBackupId, loadPreview])
+    loadPreview(selectedBackupId, destinationMode)
+  }, [selectedBackupId, destinationMode, loadPreview])
 
   // Poll active in-progress recovery job
   useEffect(() => {
@@ -185,8 +187,9 @@ export default function RecoveryPage() {
     setErrorMsg(null)
     try {
       const res = await recoveryService.restore(selectedBackup.id, {
-        conflictPolicy,
-        confirmOverwrite: conflictPolicy === 'overwrite' ? confirmOverwrite : false,
+        destinationMode,
+        conflictPolicy: destinationMode === 'staging' ? 'skip' : conflictPolicy,
+        confirmOverwrite: destinationMode === 'primary' && conflictPolicy === 'overwrite' ? confirmOverwrite : false,
         allowUnverified,
       })
       const job: RecoveryJob | undefined = res.data?.job
@@ -208,7 +211,7 @@ export default function RecoveryPage() {
     !isInitiating &&
     Boolean(preview) &&
     preview?.sufficientDiskSpace !== false &&
-    (conflictPolicy !== 'overwrite' || confirmOverwrite) &&
+    (destinationMode === 'staging' || conflictPolicy !== 'overwrite' || confirmOverwrite) &&
     (isSelectedVerified || allowUnverified)
 
   return (
@@ -279,6 +282,19 @@ export default function RecoveryPage() {
             <span>Skipped: <strong>{activeJob.skippedFileCount ?? 0}</strong></span>
             <span>Failed: <strong>{activeJob.failedFileCount ?? 0}</strong></span>
             <span>Total Bytes: <strong>{formatBytes(activeJob.restoredBytes)}</strong></span>
+            {activeJob.targetDir && (
+              <span className="font-mono">Destination: <strong>{activeJob.targetDir}</strong></span>
+            )}
+            {activeJob.postRestoreVerification && (
+              <span>
+                Integrity:{' '}
+                <strong className={activeJob.postRestoreVerification.verified ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                  {activeJob.postRestoreVerification.verified
+                    ? `Verified (${activeJob.postRestoreVerification.verifiedFileCount}/${activeJob.postRestoreVerification.expectedFileCount})`
+                    : 'Verification Failed'}
+                </strong>
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -598,22 +614,39 @@ export default function RecoveryPage() {
             </p>
 
             <div className="space-y-2 text-xs">
-              <label className="block font-semibold text-slate-700 dark:text-slate-300">Conflict Policy</label>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300">Restoration Destination</label>
               <select
-                value={conflictPolicy}
+                value={destinationMode}
                 onChange={(e) => {
-                  setConflictPolicy(e.target.value as RecoveryConflictPolicy)
+                  setDestinationMode(e.target.value as RecoveryDestinationMode)
                   setConfirmOverwrite(false)
                 }}
                 className="w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100"
               >
-                <option value="skip">Skip existing files (Recommended)</option>
-                <option value="rename">Rename restored duplicates</option>
-                <option value="overwrite">Overwrite existing files</option>
+                <option value="staging">Isolated Staging Directory (Preserves active uploads &amp; data)</option>
+                <option value="primary">Primary Application Storage</option>
               </select>
             </div>
 
-            {conflictPolicy === 'overwrite' && (
+            {destinationMode === 'primary' && (
+              <div className="space-y-2 text-xs">
+                <label className="block font-semibold text-slate-700 dark:text-slate-300">Conflict Policy</label>
+                <select
+                  value={conflictPolicy}
+                  onChange={(e) => {
+                    setConflictPolicy(e.target.value as RecoveryConflictPolicy)
+                    setConfirmOverwrite(false)
+                  }}
+                  className="w-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 rounded-lg px-3 py-2 text-slate-800 dark:text-slate-100"
+                >
+                  <option value="skip">Skip existing files (Recommended)</option>
+                  <option value="rename">Rename restored duplicates</option>
+                  <option value="overwrite">Overwrite existing files</option>
+                </select>
+              </div>
+            )}
+
+            {destinationMode === 'primary' && conflictPolicy === 'overwrite' && (
               <label className="flex items-start gap-2 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 cursor-pointer">
                 <input
                   type="checkbox"

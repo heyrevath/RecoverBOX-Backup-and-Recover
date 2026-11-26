@@ -14,6 +14,19 @@ import { backupService } from '../services/api'
 import { useTheme } from '../context/ThemeContext'
 import type { Backup, BackupStatus, BackupVerificationResult } from '../types'
 
+export function dedupeBackupsById(items: Backup[]): Backup[] {
+  const seen = new Set<string>()
+  return items.filter((b) => {
+    if (!b?.id || seen.has(b.id)) return false
+    seen.add(b.id)
+    return true
+  })
+}
+
+export function upsertBackupById(prev: Backup[], created: Backup): Backup[] {
+  return [created, ...prev.filter((b) => b.id !== created.id)]
+}
+
 export default function BackupsPage() {
   const { isDark } = useTheme()
   const [backups, setBackups] = useState<Backup[]>([])
@@ -37,7 +50,7 @@ export default function BackupsPage() {
       try {
         const res = await backupService.list()
         if (!active) return
-        setBackups(Array.isArray(res.data?.backups) ? res.data.backups : [])
+        setBackups(Array.isArray(res.data?.backups) ? dedupeBackupsById(res.data.backups) : [])
       } catch (err: any) {
         if (!active) return
         setErrorMsg(err?.response?.data?.message || 'Unable to load backup history from backend.')
@@ -58,7 +71,7 @@ export default function BackupsPage() {
       try {
         const res = await backupService.list()
         if (Array.isArray(res.data?.backups)) {
-          setBackups(res.data.backups)
+          setBackups(dedupeBackupsById(res.data.backups))
         }
       } catch {
         // Keep polling on transient error
@@ -92,7 +105,7 @@ export default function BackupsPage() {
         target: backupTarget,
       })
       if (res.data?.backup) {
-        setBackups((prev) => [res.data.backup, ...prev])
+        setBackups((prev) => upsertBackupById(prev, res.data.backup))
       }
       setShowModal(false)
       setNewBackupName('')

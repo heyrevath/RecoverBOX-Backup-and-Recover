@@ -10,7 +10,29 @@ import {
 } from 'lucide-react'
 import { useTheme } from '../../context/ThemeContext'
 
-export default function Sidebar() {
+interface SidebarHealthInfo {
+  storage?: {
+    environment?: string
+    isEbs?: boolean
+    label?: string
+  }
+  aws?: {
+    region?: string
+    s3Configured?: boolean
+    s3Accessible?: boolean
+  }
+}
+
+function getEnvironmentLabel(health?: SidebarHealthInfo | null): string {
+  const env = health?.storage?.environment
+  if (env === 'ec2-ebs' && health?.storage?.isEbs) return 'Production EC2 · EBS mounted'
+  if (env === 'docker-local') return 'Local Docker Development'
+  if (env === 'local-development') return 'Local Development'
+  if (env === 'linux-host') return 'Linux Host (EBS Unverified)'
+  return 'Checking environment...'
+}
+
+export default function Sidebar({ health }: { health?: SidebarHealthInfo | null }) {
   const { isDark } = useTheme()
 
   const mainNav = [
@@ -95,10 +117,12 @@ export default function Sidebar() {
         </div>
       </div>
 
-      {/* Cloud Region Indicator */}
+      {/* Environment & Cloud Region Indicator */}
       <div className="px-3 py-2.5 bg-white/70 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 rounded-xl text-[11px] text-slate-500 dark:text-slate-400 transition-colors">
-        <span className="block font-semibold text-slate-700 dark:text-slate-200">AWS ap-south-1</span>
-        <span>Connected to production</span>
+        <span className="block font-semibold text-slate-700 dark:text-slate-200">
+          AWS {health?.aws?.region || 'ap-south-1'}
+        </span>
+        <span>{getEnvironmentLabel(health)}</span>
       </div>
     </aside>
   )

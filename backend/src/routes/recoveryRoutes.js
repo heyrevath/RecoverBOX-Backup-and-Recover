@@ -45,7 +45,8 @@ router.get('/history/:recoveryId', async (req, res, next) => {
 // GET /api/recovery/:backupId/preview — validate manifest and preview files to restore
 router.get('/:backupId/preview', async (req, res, next) => {
   try {
-    const preview = await recoveryService.previewBackup(req.params.backupId)
+    const destinationMode = req.query.destinationMode === 'primary' ? 'primary' : 'staging'
+    const preview = await recoveryService.previewBackup(req.params.backupId, { destinationMode })
     res.json(preview)
   } catch (err) {
     next(err)
@@ -59,12 +60,14 @@ router.post('/:backupId/restore', mutationLimiter, authorize(['admin']), async (
       conflictPolicy = 'skip',
       confirmOverwrite = false,
       allowUnverified = false,
+      destinationMode = 'staging',
     } = req.body || {}
 
     const job = await recoveryService.initiateRestore(req.params.backupId, {
       conflictPolicy,
       confirmOverwrite,
       allowUnverified,
+      destinationMode,
       initiatedBy: req.user?.id || 'admin',
     })
 

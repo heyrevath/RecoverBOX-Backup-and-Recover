@@ -6,6 +6,7 @@ import { config } from '../config/env.js'
 const FILES_DB = path.join(config.dataDir, 'files.json')
 const BACKUPS_DB = path.join(config.dataDir, 'backups.json')
 const RECOVERY_DB = path.join(config.dataDir, 'recovery.json')
+const ACTIVITY_LOGS_DB = path.join(config.dataDir, 'activity-logs.json')
 
 // Per-file async mutex queue to prevent concurrent read-modify-write races
 const fileQueues = new Map()
@@ -97,7 +98,15 @@ export const metadataStore = {
 
   // Backups metadata
   async listBackups() {
-    return withLock(BACKUPS_DB, () => readJson(BACKUPS_DB))
+    return withLock(BACKUPS_DB, async () => {
+      const backups = await readJson(BACKUPS_DB)
+      const seen = new Set()
+      return backups.filter((b) => {
+        if (!b?.id || seen.has(b.id)) return false
+        seen.add(b.id)
+        return true
+      })
+    })
   },
   async getBackupById(id) {
     return withLock(BACKUPS_DB, async () => {
@@ -108,7 +117,8 @@ export const metadataStore = {
   async addBackup(record) {
     return withLock(BACKUPS_DB, async () => {
       const backups = await readJson(BACKUPS_DB)
-      const updated = [record, ...backups]
+      const filtered = backups.filter((b) => b.id !== record.id)
+      const updated = [record, ...filtered]
       await writeJson(BACKUPS_DB, updated)
       return record
     })
@@ -200,6 +210,19 @@ export const metadataStore = {
         await writeJson(RECOVERY_DB, next)
       }
       return count
+    })
+  },
+
+  // Activity logs metadata (bounded persistent audit log)
+  async listActivityLogs() {
+    return withLock(ACTIVITY_LOGS_DB, () => readJson(ACTIVITY_LOGS_DB))
+  },
+  async appendActivityLog(entry, maxEntries = 500) {
+    return withLock(ACTIVITY_LOGS_DB, async () => {
+      const logs = await readJson(ACTIVITY_LOGS_DB)
+      const updated = [entry, ...logs].slice(0, maxEntries)
+      await writeJson(ACTIVITY_LOGS_DB, updated)
+      return entry
     })
   },
 }

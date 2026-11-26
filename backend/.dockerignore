@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+.env.*
+node_modules
+storage
+data
+logs
+*.log
+*.tmp
+*.pem
+*.key
+*.p12
+*.pfx
+.aws
+.DS_Store

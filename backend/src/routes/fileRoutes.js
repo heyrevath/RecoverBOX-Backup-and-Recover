@@ -2,11 +2,13 @@ import { Router } from 'express'
 import path from 'path'
 import fs from 'fs/promises'
 import { v4 as uuidv4 } from 'uuid'
+import { config } from '../config/env.js'
 import { uploadMiddleware } from '../middleware/upload.js'
 import { authorize } from '../middleware/auth.js'
 import { mutationLimiter } from '../middleware/rateLimiter.js'
 import { metadataStore } from '../services/metadataStore.js'
 import { storageService } from '../services/storageService.js'
+import { activityLogService } from '../services/activityLogService.js'
 
 const router = Router()
 
@@ -107,6 +109,14 @@ router.post('/upload', mutationLimiter, authorize(['admin']), uploadMiddleware.a
         }
         await metadataStore.addFile(record)
         createdRecords.push(record)
+        await activityLogService.recordActivity({
+          type: 'document',
+          level: 'info',
+          action: 'upload',
+          message: `Uploaded document "${record.name}" (${record.size} bytes) to ${record.storageProvider}.`,
+          resource: record.id,
+          user: req.user?.id || 'admin',
+        })
       } catch (err) {
         // Clean up any remaining staged temp files if a file upload fails
         await cleanupTempFiles(uploaded.slice(i))
@@ -137,13 +147,23 @@ router.get('/:id/view', async (req, res, next) => {
     const opened = await storageService.openReadStream(record)
     const safeName = sanitizeHeaderFilename(record.originalName || record.name)
 
+    const frameAncestors = ["'self'", ...config.corsOrigins].join(' ')
     res.removeHeader('X-Frame-Options')
-    res.setHeader('Content-Security-Policy', "frame-ancestors 'self' http://localhost:5173 http://localhost:5174")
+    res.setHeader('Content-Security-Policy', `frame-ancestors ${frameAncestors}`)
     res.setHeader('Content-Disposition', `inline; filename="${safeName}"`)
     res.type(record.mimeType || opened.contentType || 'application/octet-stream')
     if (opened.contentLength != null) {
       res.setHeader('Content-Length', String(opened.contentLength))
     }
+
+    await activityLogService.recordActivity({
+      type: 'document',
+      level: 'info',
+      action: 'view',
+      message: `Viewed document "${record.name}".`,
+      resource: record.id,
+      user: req.user?.id || 'admin',
+    })
 
     pipeStorageStream(opened, res, next)
   } catch (err) {
@@ -171,6 +191,15 @@ router.get('/:id/download', async (req, res, next) => {
       res.setHeader('Content-Length', String(opened.contentLength))
     }
 
+    await activityLogService.recordActivity({
+      type: 'document',
+      level: 'info',
+      action: 'download',
+      message: `Downloaded document "${record.name}".`,
+      resource: record.id,
+      user: req.user?.id || 'admin',
+    })
+
     pipeStorageStream(opened, res, next)
   } catch (err) {
     next(err)
@@ -190,6 +219,15 @@ router.delete('/:id', authorize(['admin']), async (req, res, next) => {
 
     await storageService.deleteStoredFile(record)
     await metadataStore.removeFile(record.id)
+
+    await activityLogService.recordActivity({
+      type: 'document',
+      level: 'medium',
+      action: 'delete',
+      message: `Deleted document "${record.name}".`,
+      resource: record.id,
+      user: req.user?.id || 'admin',
+    })
 
     res.json({
       message: `Deleted ${record.name}`,

@@ -10,8 +10,37 @@ import { config } from '../config/env.js'
 import { metadataStore } from './metadataStore.js'
 import { s3BackupService } from './aws/s3BackupService.js'
 import { getS3Client } from './aws/awsClient.js'
+import { activityLogService } from './activityLogService.js'
 
 const VALID_CONFLICT_POLICIES = new Set(['skip', 'rename', 'overwrite'])
+const VALID_DESTINATION_MODES = new Set(['staging', 'primary'])
+
+function makeSafeStagingFilename(originalName, usedNames) {
+  const safeBase = path.basename(String(originalName || 'restored-file'))
+  const ext = path.extname(safeBase).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 16)
+  const stem =
+    path
+      .basename(safeBase, path.extname(safeBase))
+      .replace(/[^a-zA-Z0-9._-]/g, '_')
+      .slice(0, 80) || 'file'
+  let candidate = `${stem}${ext}`
+  let counter = 1
+  while (usedNames.has(candidate)) {
+    candidate = `${stem}-${counter}${ext}`
+    counter += 1
+  }
+  usedNames.add(candidate)
+  return candidate
+}
+
+async function computeDiskFileSha256(filePath) {
+  const hash = crypto.createHash('sha256')
+  const stream = fsSync.createReadStream(filePath)
+  for await (const chunk of stream) {
+    hash.update(chunk)
+  }
+  return hash.digest('hex')
+}
 
 function makeSafeStoredFilename(originalName) {
   const safeBase = path.basename(String(originalName || 'restored-file'))
@@ -120,7 +149,18 @@ async function cleanOrphanedTempFiles(dirPath) {
 export const recoveryService = {
   async reconcileInterruptedJobs() {
     const interruptedCount = await metadataStore.markInterruptedRecoveryJobs()
+    if (interruptedCount > 0) {
+      await activityLogService.recordActivity({
+        type: 'recovery',
+        level: 'medium',
+        action: 'recovery_interrupted',
+        message: `Marked ${interruptedCount} in-progress recovery job(s) as interrupted after backend restart.`,
+        resource: 'recovery-service',
+        user: 'system',
+      })
+    }
     await cleanOrphanedTempFiles(config.recoveryDir)
+    await cleanOrphanedTempFiles(config.recoveryStagingDir)
     if (path.resolve(config.uploadDir) !== path.resolve(config.recoveryDir)) {
       await cleanOrphanedTempFiles(config.uploadDir)
     }
@@ -164,16 +204,18 @@ export const recoveryService = {
     return merged
   },
 
-  async previewBackup(backupId) {
+  async previewBackup(backupId, { destinationMode = 'staging' } = {}) {
+    const mode = VALID_DESTINATION_MODES.has(destinationMode) ? destinationMode : 'staging'
     const { backupId: safeId, manifestKey, manifest } = await s3BackupService.validateManifestForRecovery(backupId)
+    const previewTargetDir = mode === 'staging' ? config.recoveryStagingDir : config.recoveryDir
     const [existingFiles, localBackup, diskAvailableBytes] = await Promise.all([
       metadataStore.listFiles(),
       metadataStore.getBackupById(safeId),
-      getAvailableDiskBytes(config.recoveryDir),
+      getAvailableDiskBytes(previewTargetDir),
     ])
 
     const files = manifest.files.map((entry) => {
-      const conflict = findConflict(entry, existingFiles)
+      const conflict = mode === 'primary' ? findConflict(entry, existingFiles) : null
       return {
         id: entry.id,
         originalName: entry.originalName,
@@ -191,7 +233,8 @@ export const recoveryService = {
     return {
       backupId: safeId,
       manifestKey,
-      targetDir: config.recoveryDir,
+      destinationMode: mode,
+      targetDir: mode === 'staging' ? `${config.recoveryStagingDir}/<recoveryId>` : config.recoveryDir,
       verificationStatus: localBackup?.verificationStatus || 'unverified',
       lastVerifiedAt: localBackup?.lastVerifiedAt || null,
       manifestSummary: {
@@ -217,8 +260,16 @@ export const recoveryService = {
       conflictPolicy = 'skip',
       confirmOverwrite = false,
       allowUnverified = false,
+      destinationMode = 'staging',
       initiatedBy = 'admin',
     } = options
+
+    if (!VALID_DESTINATION_MODES.has(destinationMode)) {
+      const err = new Error(`Invalid destinationMode "${destinationMode}". Allowed: staging, primary.`)
+      err.statusCode = 400
+      err.code = 'INVALID_DESTINATION_MODE'
+      throw err
+    }
 
     if (!VALID_CONFLICT_POLICIES.has(conflictPolicy)) {
       const err = new Error(`Invalid conflictPolicy "${conflictPolicy}". Allowed: skip, rename, overwrite.`)
@@ -227,7 +278,7 @@ export const recoveryService = {
       throw err
     }
 
-    if (conflictPolicy === 'overwrite' && confirmOverwrite !== true) {
+    if (destinationMode === 'primary' && conflictPolicy === 'overwrite' && confirmOverwrite !== true) {
       const err = new Error('Overwrite policy requires explicit administrator confirmation (confirmOverwrite: true).')
       err.statusCode = 400
       err.code = 'OVERWRITE_CONFIRMATION_REQUIRED'
@@ -251,9 +302,16 @@ export const recoveryService = {
       throw err
     }
 
-    const targetDir = config.recoveryDir
+    const recoveryId = `rcv-${uuidv4().slice(0, 8)}`
+    const targetDir =
+      destinationMode === 'staging'
+        ? path.join(config.recoveryStagingDir, recoveryId)
+        : config.recoveryDir
+
     const totalBytes = Number(manifest.totalBytes) || manifest.files.reduce((s, f) => s + (Number(f.size) || 0), 0)
-    const diskAvailableBytes = await getAvailableDiskBytes(targetDir)
+    const diskAvailableBytes = await getAvailableDiskBytes(
+      destinationMode === 'staging' ? config.recoveryStagingDir : config.recoveryDir
+    )
 
     if (diskAvailableBytes < totalBytes) {
       const err = new Error(
@@ -264,13 +322,13 @@ export const recoveryService = {
       throw err
     }
 
-    const recoveryId = `rcv-${uuidv4().slice(0, 8)}`
     const initialJob = await metadataStore.addRecoveryJob({
       id: recoveryId,
       backupId: safeId,
       backupName: manifest.name || localBackup?.name || safeId,
+      destinationMode,
       targetDir,
-      conflictPolicy,
+      conflictPolicy: destinationMode === 'staging' ? 'isolate' : conflictPolicy,
       status: 'in-progress',
       progress: 0,
       startedAt: new Date().toISOString(),
@@ -284,12 +342,23 @@ export const recoveryService = {
       restoredFiles: [],
       skippedFiles: [],
       failedFiles: [],
+      postRestoreVerification: null,
       errors: [],
+    })
+
+    await activityLogService.recordActivity({
+      type: 'recovery',
+      level: 'info',
+      action: 'recovery_initiated',
+      message: `Initiated S3 restoration from backup "${safeId}" (${destinationMode} -> ${targetDir}).`,
+      resource: recoveryId,
+      user: initiatedBy,
     })
 
     setImmediate(() => {
       this.executeRestore(recoveryId, manifest, {
         targetDir,
+        destinationMode,
         conflictPolicy,
         allowUnverified,
       }).catch((err) => {
@@ -300,10 +369,11 @@ export const recoveryService = {
     return initialJob
   },
 
-  async executeRestore(recoveryId, manifest, { targetDir, conflictPolicy, allowUnverified }) {
+  async executeRestore(recoveryId, manifest, { targetDir, destinationMode = 'staging', conflictPolicy, allowUnverified }) {
     const s3 = getS3Client()
     const bucket = config.aws.s3Bucket
-    const existingFiles = await metadataStore.listFiles()
+    const existingFiles = destinationMode === 'primary' ? await metadataStore.listFiles() : []
+    const usedStagingNames = new Set()
 
     const restoredFiles = []
     const skippedFiles = []
@@ -317,7 +387,7 @@ export const recoveryService = {
 
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i]
-        const conflict = findConflict(entry, existingFiles)
+        const conflict = destinationMode === 'primary' ? findConflict(entry, existingFiles) : null
 
         if (conflict && conflictPolicy === 'skip') {
           skippedFiles.push({
@@ -334,7 +404,10 @@ export const recoveryService = {
           continue
         }
 
-        const safeStoredFilename = makeSafeStoredFilename(entry.originalName)
+        const safeStoredFilename =
+          destinationMode === 'staging'
+            ? makeSafeStagingFilename(entry.originalName, usedStagingNames)
+            : makeSafeStoredFilename(entry.originalName)
         const finalPath = assertInsideDir(targetDir, path.join(targetDir, safeStoredFilename))
         const tmpPath = assertInsideDir(targetDir, path.join(targetDir, `.restore-${recoveryId}-${uuidv4()}.tmp`))
 
@@ -358,13 +431,61 @@ export const recoveryService = {
           await fs.rename(tmpPath, finalPath)
           movedToFinal = true
 
-          const ext = path.extname(entry.originalName || '').replace('.', '').toLowerCase() || 'unknown'
-          const now = new Date().toISOString()
+          if (destinationMode === 'staging') {
+            restoredFiles.push({
+              id: entry.id || uuidv4(),
+              originalName: entry.originalName,
+              storedFilename: safeStoredFilename,
+              restoredPath: finalPath,
+              size: byteCount,
+              sha256,
+              action: 'staged',
+            })
+          } else {
+            const ext = path.extname(entry.originalName || '').replace('.', '').toLowerCase() || 'unknown'
+            const now = new Date().toISOString()
 
-          if (conflict && conflictPolicy === 'overwrite') {
-            const oldStoredFilename = conflict.storedFilename
-            try {
-              const updated = await metadataStore.updateFile(conflict.id, {
+            if (conflict && conflictPolicy === 'overwrite') {
+              const oldStoredFilename = conflict.storedFilename
+              try {
+                const updated = await metadataStore.updateFile(conflict.id, {
+                  name: entry.originalName,
+                  originalName: entry.originalName,
+                  storedFilename: safeStoredFilename,
+                  s3Bucket: null,
+                  s3Key: null,
+                  size: byteCount,
+                  type: ext,
+                  mimeType: entry.mimeType || conflict.mimeType || 'application/octet-stream',
+                  path: '/srv/app-data',
+                  storageProvider: 'local',
+                  restoredAt: now,
+                  restoredFromBackupId: manifest.backupId,
+                })
+                if (!updated) {
+                  throw new Error(`Failed to update metadata for overwritten file "${conflict.id}".`)
+                }
+                if (oldStoredFilename && oldStoredFilename !== safeStoredFilename) {
+                  await safeUnlink(assertInsideDir(targetDir, path.join(targetDir, path.basename(oldStoredFilename))))
+                }
+                restoredFiles.push({
+                  id: conflict.id,
+                  originalName: entry.originalName,
+                  storedFilename: safeStoredFilename,
+                  restoredPath: finalPath,
+                  size: byteCount,
+                  sha256,
+                  action: 'overwritten',
+                })
+              } catch (metaErr) {
+                await safeUnlink(finalPath)
+                throw metaErr
+              }
+            } else {
+              const idCollision = entry.id && existingFiles.some((f) => f.id === entry.id)
+              const newId = conflictPolicy === 'rename' || idCollision || !entry.id ? uuidv4() : entry.id
+              const record = {
+                id: newId,
                 name: entry.originalName,
                 originalName: entry.originalName,
                 storedFilename: safeStoredFilename,
@@ -372,63 +493,29 @@ export const recoveryService = {
                 s3Key: null,
                 size: byteCount,
                 type: ext,
-                mimeType: entry.mimeType || conflict.mimeType || 'application/octet-stream',
+                mimeType: entry.mimeType || 'application/octet-stream',
                 path: '/srv/app-data',
                 storageProvider: 'local',
+                uploadedAt: entry.uploadedAt || now,
                 restoredAt: now,
                 restoredFromBackupId: manifest.backupId,
-              })
-              if (!updated) {
-                throw new Error(`Failed to update metadata for overwritten file "${conflict.id}".`)
               }
-              if (oldStoredFilename && oldStoredFilename !== safeStoredFilename) {
-                await safeUnlink(assertInsideDir(targetDir, path.join(targetDir, path.basename(oldStoredFilename))))
+              try {
+                await metadataStore.addFile(record)
+                existingFiles.unshift(record)
+                restoredFiles.push({
+                  id: newId,
+                  originalName: entry.originalName,
+                  storedFilename: safeStoredFilename,
+                  restoredPath: finalPath,
+                  size: byteCount,
+                  sha256,
+                  action: conflict ? 'renamed' : 'restored',
+                })
+              } catch (metaErr) {
+                await safeUnlink(finalPath)
+                throw metaErr
               }
-              restoredFiles.push({
-                id: conflict.id,
-                originalName: entry.originalName,
-                storedFilename: safeStoredFilename,
-                size: byteCount,
-                sha256,
-                action: 'overwritten',
-              })
-            } catch (metaErr) {
-              await safeUnlink(finalPath)
-              throw metaErr
-            }
-          } else {
-            const idCollision = entry.id && existingFiles.some((f) => f.id === entry.id)
-            const newId = conflictPolicy === 'rename' || idCollision || !entry.id ? uuidv4() : entry.id
-            const record = {
-              id: newId,
-              name: entry.originalName,
-              originalName: entry.originalName,
-              storedFilename: safeStoredFilename,
-              s3Bucket: null,
-              s3Key: null,
-              size: byteCount,
-              type: ext,
-              mimeType: entry.mimeType || 'application/octet-stream',
-              path: '/srv/app-data',
-              storageProvider: 'local',
-              uploadedAt: entry.uploadedAt || now,
-              restoredAt: now,
-              restoredFromBackupId: manifest.backupId,
-            }
-            try {
-              await metadataStore.addFile(record)
-              existingFiles.unshift(record)
-              restoredFiles.push({
-                id: newId,
-                originalName: entry.originalName,
-                storedFilename: safeStoredFilename,
-                size: byteCount,
-                sha256,
-                action: conflict ? 'renamed' : 'restored',
-              })
-            } catch (metaErr) {
-              await safeUnlink(finalPath)
-              throw metaErr
             }
           }
 
@@ -463,8 +550,51 @@ export const recoveryService = {
         })
       }
 
+      // Post-restoration integrity verification on disk
+      const missingFiles = []
+      const mismatchedFiles = []
+      let verifiedFileCount = 0
+
+      for (const rf of restoredFiles) {
+        const diskPath = assertInsideDir(targetDir, path.join(targetDir, rf.storedFilename))
+        const manifestEntry = entries.find((e) => e.id === rf.id || e.originalName === rf.originalName)
+        try {
+          const stat = await fs.stat(diskPath)
+          if (manifestEntry && Number.isFinite(Number(manifestEntry.size)) && stat.size !== Number(manifestEntry.size)) {
+            mismatchedFiles.push({ originalName: rf.originalName, reason: 'size_mismatch' })
+            continue
+          }
+          if (manifestEntry?.sha256) {
+            const diskSha = await computeDiskFileSha256(diskPath)
+            if (diskSha !== manifestEntry.sha256) {
+              mismatchedFiles.push({ originalName: rf.originalName, reason: 'sha256_mismatch' })
+              continue
+            }
+          }
+          verifiedFileCount += 1
+        } catch {
+          missingFiles.push({ originalName: rf.originalName, reason: 'missing_on_disk' })
+        }
+      }
+
+      const expectedPostVerifyCount = destinationMode === 'staging' ? entries.length : restoredFiles.length
+      const postVerified =
+        failedFiles.length === 0 &&
+        missingFiles.length === 0 &&
+        mismatchedFiles.length === 0 &&
+        verifiedFileCount === expectedPostVerifyCount
+
+      const postRestoreVerification = {
+        verified: postVerified,
+        expectedFileCount: expectedPostVerifyCount,
+        verifiedFileCount,
+        missingFiles,
+        mismatchedFiles,
+        verifiedAt: new Date().toISOString(),
+      }
+
       const finalStatus =
-        failedFiles.length === 0
+        postVerified && failedFiles.length === 0
           ? 'completed'
           : restoredFiles.length > 0 || skippedFiles.length > 0
             ? 'partial'
@@ -481,7 +611,17 @@ export const recoveryService = {
         restoredFiles,
         skippedFiles,
         failedFiles,
+        postRestoreVerification,
         errors,
+      })
+
+      await activityLogService.recordActivity({
+        type: 'recovery',
+        level: finalStatus === 'completed' ? 'info' : finalStatus === 'partial' ? 'medium' : 'high',
+        action: `recovery_${finalStatus}`,
+        message: `Recovery "${recoveryId}" finished (${finalStatus}, verified=${postVerified}): ${restoredFiles.length} restored, ${skippedFiles.length} skipped, ${failedFiles.length} failed.`,
+        resource: recoveryId,
+        user: 'system',
       })
     } catch (fatalErr) {
       errors.push(fatalErr?.message || 'Fatal recovery execution error.')
