@@ -51,7 +51,11 @@ if [ "$AWS_REGION" != "ap-south-1" ]; then
   echo "ABORT: AWS_REGION must be ap-south-1 (got '$AWS_REGION')" >&2
   exit 1
 fi
-AWS_PROFILE="${AWS_PROFILE:-recoverbox-sdk}"
+AWS_PROFILE="${AWS_PROFILE-recoverbox-sdk}"
+AWS_PROFILE_ARGS=()
+if [ -n "$AWS_PROFILE" ]; then
+  AWS_PROFILE_ARGS=(--profile "$AWS_PROFILE")
+fi
 AWS_S3_BUCKET="${AWS_S3_BUCKET:-recoverbox-backups-s3}"
 
 # Resolve trusted AWS CLI binary (ignore any caller-supplied AWS_BIN)
@@ -66,7 +70,7 @@ fi
 
 # 0. Validate AWS identity (account & assumed role) before any remote action
 IDENTITY=$("$AWS_BIN" sts get-caller-identity \
-  --profile "$AWS_PROFILE" \
+  "${AWS_PROFILE_ARGS[@]}" \
   --region "$AWS_REGION" \
   --output json)
 ACCOUNT_ID=$(echo "$IDENTITY" | python3 -c "import sys,json; print(json.load(sys.stdin)['Account'])")
@@ -75,8 +79,8 @@ if [ "$ACCOUNT_ID" != "024171230032" ]; then
   echo "ABORT: AWS account $ACCOUNT_ID does not match expected 024171230032" >&2
   exit 1
 fi
-if [[ "$ARN" != *"assumed-role/recoverboxlocaldev/"* ]]; then
-  echo "ABORT: AWS caller ARN $ARN is not the expected recoverboxlocaldev role" >&2
+if [[ "$ARN" != *"assumed-role/recoverboxlocaldev/"* ]] && [[ "$ARN" != *"assumed-role/recoverbox-github-deploy/"* ]]; then
+  echo "ABORT: AWS caller ARN $ARN is not an authorized deployment role" >&2
   exit 1
 fi
 
@@ -94,22 +98,34 @@ GHCR_READ_TOKEN="${GHCR_READ_TOKEN:-}"
 [ -f "$COMPOSE_FILE" ] || { echo "ERROR: Missing $COMPOSE_FILE" >&2; exit 1; }
 [ -f "$SSH_KEY" ] || { echo "ERROR: Missing SSH key $SSH_KEY" >&2; exit 1; }
 
-# Resolve target EC2 instance ID from Terraform output (never runs apply/destroy)
-INSTANCE_ID="$(terraform -chdir="$TF_DIR" output -raw instance_id)"
-[ -n "$INSTANCE_ID" ] || { echo "ERROR: Could not resolve instance_id from Terraform output" >&2; exit 1; }
+# Resolve target EC2 instance ID (prefer explicit EXPECTED_BOOTSTRAP_INSTANCE_ID in CI/bootstrap-test;
+# cross-check local Terraform state when present without requiring it on CI runners)
+if [ "$DR_DEPLOY_MODE" = "bootstrap-test" ]; then
+  INSTANCE_ID="$EXPECTED_BOOTSTRAP_INSTANCE_ID"
+  if [ -f "$TF_DIR/terraform.tfstate" ] && command -v terraform >/dev/null 2>&1; then
+    TF_INSTANCE_ID="$(terraform -chdir="$TF_DIR" output -raw instance_id 2>/dev/null || true)"
+    if [ -n "$TF_INSTANCE_ID" ] && [ "$TF_INSTANCE_ID" != "$INSTANCE_ID" ]; then
+      echo "ABORT: Terraform instance_id '$TF_INSTANCE_ID' != EXPECTED_BOOTSTRAP_INSTANCE_ID '$INSTANCE_ID'" >&2
+      exit 1
+    fi
+  fi
+else
+  INSTANCE_ID="$(terraform -chdir="$TF_DIR" output -raw instance_id)"
+fi
+
+if [[ ! "$INSTANCE_ID" =~ ^i-[a-f0-9]{8,17}$ ]]; then
+  echo "ABORT: Invalid or missing target instance ID '$INSTANCE_ID'" >&2
+  exit 1
+fi
 [ "$INSTANCE_ID" != "i-0d699a74e9c8c9c0d" ] || { echo "ABORT: Refusing to target production EC2" >&2; exit 1; }
 [ "$INSTANCE_ID" != "i-016719bf2c61951b9" ] || { echo "ABORT: Refusing to target first manual DR instance" >&2; exit 1; }
 if [ "$DR_DEPLOY_MODE" = "bootstrap-test" ]; then
   [ "$INSTANCE_ID" != "i-079390a922985497a" ] || { echo "ABORT: Refusing to target primary DR instance in bootstrap-test mode" >&2; exit 1; }
-  [ "$INSTANCE_ID" = "$EXPECTED_BOOTSTRAP_INSTANCE_ID" ] || {
-    echo "ABORT: Terraform instance_id '$INSTANCE_ID' != EXPECTED_BOOTSTRAP_INSTANCE_ID '$EXPECTED_BOOTSTRAP_INSTANCE_ID'" >&2
-    exit 1
-  }
 fi
 
 # Verify EC2 instance details: running, region ap-south-1, project tags, exact IAM role
 INSTANCE_JSON=$("$AWS_BIN" ec2 describe-instances \
-  --profile "$AWS_PROFILE" \
+  "${AWS_PROFILE_ARGS[@]}" \
   --region "$AWS_REGION" \
   --instance-ids "$INSTANCE_ID" \
   --output json)
@@ -315,7 +331,9 @@ rollback_release() {
       fi
       sleep 2
     done
-    echo "[DR Deploy] ERROR: Rollback health check failed." >&2
+    echo "[DR Deploy] ERROR: Rollback health check failed (backend=${RB_B:-unknown}, frontend=${RB_F:-unknown})." >&2
+    docker compose -f docker-compose.dr.yml ps >&2 || true
+    docker logs --tail 30 recoverbox-backend >&2 2>&1 || true
     return 1
   else
     echo "[DR Deploy] WARN: No previous running images available for automatic rollback." >&2

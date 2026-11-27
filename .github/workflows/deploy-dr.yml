@@ -23,6 +23,7 @@ on:
 permissions:
   id-token: write
   contents: read
+  packages: read
 
 jobs:
   deploy:
@@ -33,11 +34,27 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Validate immutable tag requirement
+      - name: Validate immutable tag and target environment
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
           ALLOW_MUTABLE: ${{ inputs.allow_mutable_tag }}
+          TARGET_ENV: ${{ inputs.target_environment }}
+          BOOTSTRAP_INSTANCE_ID: ${{ vars.BOOTSTRAP_INSTANCE_ID }}
         run: |
+          if [ "$TARGET_ENV" != "bootstrap-test" ]; then
+            echo "ERROR: Deployment is restricted to bootstrap-test (got '$TARGET_ENV')." >&2
+            exit 1
+          fi
+          if [[ ! "$BOOTSTRAP_INSTANCE_ID" =~ ^i-[a-f0-9]{8,17}$ ]]; then
+            echo "ERROR: Environment variable BOOTSTRAP_INSTANCE_ID is missing or invalid ('$BOOTSTRAP_INSTANCE_ID')." >&2
+            exit 1
+          fi
+          case "$BOOTSTRAP_INSTANCE_ID" in
+            i-0d699a74e9c8c9c0d|i-016719bf2c61951b9|i-079390a922985497a)
+              echo "ERROR: Refusing to target protected instance '$BOOTSTRAP_INSTANCE_ID'." >&2
+              exit 1
+              ;;
+          esac
           if [ "$IMAGE_TAG" = "main" ] && [ "$ALLOW_MUTABLE" != "true" ]; then
             echo "ERROR: Refusing mutable 'main' tag. Provide an immutable tag (e.g. sha-<commit>) or set allow_mutable_tag=true." >&2
             exit 1
@@ -52,6 +69,41 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ap-south-1
+
+      - name: Authorize temporary runner /32 SSH ingress
+        id: ssh_ingress
+        env:
+          BOOTSTRAP_INSTANCE_ID: ${{ vars.BOOTSTRAP_INSTANCE_ID }}
+        run: |
+          RAW_IP=$(curl -fsSL https://checkip.amazonaws.com)
+          RUNNER_IP=$(RAW_IP="$RAW_IP" python3 - <<'PYEOF'
+          import ipaddress, os, sys
+          raw = os.environ.get("RAW_IP", "").strip()
+          try:
+              addr = ipaddress.IPv4Address(raw)
+          except ValueError as e:
+              print(f"ERROR: Invalid runner IPv4 address '{raw}': {e}", file=sys.stderr)
+              sys.exit(1)
+          print(str(addr))
+          PYEOF
+          )
+          SG_ID=$(aws ec2 describe-instances \
+            --region ap-south-1 \
+            --instance-ids "$BOOTSTRAP_INSTANCE_ID" \
+            --query 'Reservations[0].Instances[0].SecurityGroups[0].GroupId' \
+            --output text)
+          if [[ ! "$SG_ID" =~ ^sg-[a-f0-9]+$ ]]; then
+            echo "ERROR: Could not resolve security group for $BOOTSTRAP_INSTANCE_ID (got '$SG_ID')" >&2
+            exit 1
+          fi
+          aws ec2 authorize-security-group-ingress \
+            --region ap-south-1 \
+            --group-id "$SG_ID" \
+            --protocol tcp \
+            --port 22 \
+            --cidr "${RUNNER_IP}/32"
+          echo "runner_cidr=${RUNNER_IP}/32" >> "$GITHUB_OUTPUT"
+          echo "sg_id=${SG_ID}" >> "$GITHUB_OUTPUT"
 
       - name: Write ephemeral SSH key
         id: ssh_key
@@ -79,6 +131,16 @@ jobs:
         run: |
           chmod +x scripts/deploy-dr.sh
           ./scripts/deploy-dr.sh
+
+      - name: Revoke temporary runner /32 SSH ingress
+        if: always() && steps.ssh_ingress.outputs.sg_id != '' && steps.ssh_ingress.outputs.runner_cidr != ''
+        run: |
+          aws ec2 revoke-security-group-ingress \
+            --region ap-south-1 \
+            --group-id "${{ steps.ssh_ingress.outputs.sg_id }}" \
+            --protocol tcp \
+            --port 22 \
+            --cidr "${{ steps.ssh_ingress.outputs.runner_cidr }}" || true
 
       - name: Clean up ephemeral SSH key
         if: always()
