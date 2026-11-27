@@ -7,7 +7,22 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-TF_DIR="${TF_DIR:-$REPO_ROOT/infra/dr}"
+DR_DEPLOY_MODE="${DR_DEPLOY_MODE:-dr}"
+EXPECTED_BOOTSTRAP_INSTANCE_ID="${EXPECTED_BOOTSTRAP_INSTANCE_ID:-}"
+if [ "$DR_DEPLOY_MODE" = "dr" ]; then
+  TF_DIR="${TF_DIR:-$REPO_ROOT/infra/dr}"
+  EXPECTED_PROJECT_TAG="RecoverBOX-DR-Test"
+elif [ "$DR_DEPLOY_MODE" = "bootstrap-test" ]; then
+  [ -n "$EXPECTED_BOOTSTRAP_INSTANCE_ID" ] || {
+    echo "ABORT: DR_DEPLOY_MODE=bootstrap-test requires EXPECTED_BOOTSTRAP_INSTANCE_ID" >&2
+    exit 1
+  }
+  TF_DIR="$REPO_ROOT/infra/dr-bootstrap-test"
+  EXPECTED_PROJECT_TAG="RecoverBOX-Bootstrap-Validation"
+else
+  echo "ABORT: Invalid DR_DEPLOY_MODE '$DR_DEPLOY_MODE' (expected 'dr' or 'bootstrap-test')" >&2
+  exit 1
+fi
 COMPOSE_FILE="${COMPOSE_FILE:-$REPO_ROOT/docker-compose.dr.yml}"
 
 IMAGE_TAG="${IMAGE_TAG:-main}"
@@ -80,6 +95,13 @@ INSTANCE_ID="$(terraform -chdir="$TF_DIR" output -raw instance_id)"
 [ -n "$INSTANCE_ID" ] || { echo "ERROR: Could not resolve instance_id from Terraform output" >&2; exit 1; }
 [ "$INSTANCE_ID" != "i-0d699a74e9c8c9c0d" ] || { echo "ABORT: Refusing to target production EC2" >&2; exit 1; }
 [ "$INSTANCE_ID" != "i-016719bf2c61951b9" ] || { echo "ABORT: Refusing to target first manual DR instance" >&2; exit 1; }
+if [ "$DR_DEPLOY_MODE" = "bootstrap-test" ]; then
+  [ "$INSTANCE_ID" != "i-079390a922985497a" ] || { echo "ABORT: Refusing to target primary DR instance in bootstrap-test mode" >&2; exit 1; }
+  [ "$INSTANCE_ID" = "$EXPECTED_BOOTSTRAP_INSTANCE_ID" ] || {
+    echo "ABORT: Terraform instance_id '$INSTANCE_ID' != EXPECTED_BOOTSTRAP_INSTANCE_ID '$EXPECTED_BOOTSTRAP_INSTANCE_ID'" >&2
+    exit 1
+  }
+fi
 
 # Verify EC2 instance details: running, region ap-south-1, project tags, exact IAM role
 INSTANCE_JSON=$("$AWS_BIN" ec2 describe-instances \
@@ -88,10 +110,11 @@ INSTANCE_JSON=$("$AWS_BIN" ec2 describe-instances \
   --instance-ids "$INSTANCE_ID" \
   --output json)
 
-PUBLIC_IP=$(INSTANCE_JSON="$INSTANCE_JSON" python3 - "$INSTANCE_ID" <<'PYEOF'
+PUBLIC_IP=$(INSTANCE_JSON="$INSTANCE_JSON" python3 - "$INSTANCE_ID" "$EXPECTED_PROJECT_TAG" <<'PYEOF'
 import os, sys, json
 
 instance_id = sys.argv[1]
+expected_project_tag = sys.argv[2]
 try:
     data = json.loads(os.environ["INSTANCE_JSON"])
     reservations = data.get("Reservations") or []
@@ -119,7 +142,7 @@ if profile_arn != expected_profile:
     sys.exit(1)
 
 tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
-if not (tags.get("Project") == "RecoverBOX-DR-Test" and tags.get("ManagedBy") == "Terraform" and tags.get("Temporary") == "true"):
+if not (tags.get("Project") == expected_project_tag and tags.get("ManagedBy") == "Terraform" and tags.get("Temporary") == "true"):
     print(f"ABORT: Instance {instance_id} tags do not match Terraform project tags: {tags}", file=sys.stderr)
     sys.exit(1)
 
