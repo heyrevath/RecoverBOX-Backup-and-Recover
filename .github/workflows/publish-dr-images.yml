@@ -1,0 +1,116 @@
+name: Publish DR Container Images
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - "src/**"
+      - "public/**"
+      - "index.html"
+      - "package.json"
+      - "package-lock.json"
+      - "tsconfig.json"
+      - "vite.config.ts"
+      - "tailwind.config.js"
+      - "postcss.config.js"
+      - "nginx.conf"
+      - "Dockerfile"
+      - ".github/workflows/publish-dr-images.yml"
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Optional extra tag to publish (e.g. dr-20261127)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test:
+    name: Backend Tests & Frontend Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Run backend tests
+        run: node --test backend/tests/*.test.js
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend bundle
+        env:
+          VITE_API_BASE_URL: /api
+        run: npm run build
+
+  publish:
+    name: Build & Push linux/amd64 Images to GHCR
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags
+        id: tags
+        env:
+          CUSTOM_TAG: ${{ inputs.image_tag }}
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BACKEND_TAGS="ghcr.io/heyrevath/recoverbox-backend:sha-${SHORT_SHA},ghcr.io/heyrevath/recoverbox-backend:main"
+          FRONTEND_TAGS="ghcr.io/heyrevath/recoverbox-frontend:sha-${SHORT_SHA},ghcr.io/heyrevath/recoverbox-frontend:main"
+          if [ -n "$CUSTOM_TAG" ]; then
+            BACKEND_TAGS="${BACKEND_TAGS},ghcr.io/heyrevath/recoverbox-backend:${CUSTOM_TAG}"
+            FRONTEND_TAGS="${FRONTEND_TAGS},ghcr.io/heyrevath/recoverbox-frontend:${CUSTOM_TAG}"
+          fi
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "backend_tags=${BACKEND_TAGS}" >> "$GITHUB_OUTPUT"
+          echo "frontend_tags=${FRONTEND_TAGS}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push backend image (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.tags.outputs.backend_tags }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Build and push frontend image (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            VITE_API_BASE_URL=/api
+          tags: ${{ steps.tags.outputs.frontend_tags }}
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend

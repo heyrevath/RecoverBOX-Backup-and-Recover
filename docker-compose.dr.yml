@@ -1,0 +1,70 @@
+services:
+  backend:
+    image: ${RECOVERBOX_BACKEND_IMAGE:-ghcr.io/heyrevath/recoverbox-backend:main}
+    container_name: recoverbox-backend
+    expose:
+      - "4000"
+    env_file:
+      - ./backend/.env
+    environment:
+      - PORT=4000
+      - NODE_ENV=production
+      - STORAGE_MODE=local
+      - UPLOAD_DIR=/app/storage/uploads
+      - RECOVERY_DIR=/app/storage/uploads
+      - RECOVERY_STAGING_DIR=/app/storage/restored
+      - BACKUP_DIR=/app/storage/backups
+      - DATA_DIR=/app/data
+      - AWS_REGION=${AWS_REGION:-ap-south-1}
+      - AWS_S3_BUCKET=${AWS_S3_BUCKET:-recoverbox-backups-s3}
+      - AWS_BACKUP_ENABLED=${AWS_BACKUP_ENABLED:-true}
+      - AWS_CW_NAMESPACE=${AWS_CW_NAMESPACE:-RecoverBox}
+      - AWS_PROFILE=
+    volumes:
+      - /srv/app-data/uploads:/app/storage/uploads
+      - /srv/app-data/backups:/app/storage/backups
+      - /srv/app-data/restored:/app/storage/restored
+      - /srv/app-data/data:/app/data
+    networks:
+      - recoverbox-net
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    mem_limit: 384m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+  frontend:
+    image: ${RECOVERBOX_FRONTEND_IMAGE:-ghcr.io/heyrevath/recoverbox-frontend:main}
+    container_name: recoverbox-frontend
+    ports:
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - recoverbox-net
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    mem_limit: 128m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    restart: unless-stopped
+
+networks:
+  recoverbox-net:
+    driver: bridge

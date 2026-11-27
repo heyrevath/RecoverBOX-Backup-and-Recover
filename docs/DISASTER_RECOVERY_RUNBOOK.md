@@ -432,14 +432,20 @@ curl -sS -H "Authorization: Bearer $DR_TOKEN" http://127.0.0.1/api/monitoring/ov
 
 ---
 
-## 17. Future Automation with Terraform, GitHub Actions and GHCR
+## 17. Automation with Terraform, GitHub Actions and GHCR
 
 > [!NOTE]
-> The items below describe **planned future automation** and are **not yet implemented** in the repository. Currently, `docker-compose.prod.yml` uses locally built `linux/amd64` images transferred via `scp` + `docker load`, and EC2/EBS provisioning is executed manually via AWS CLI.
+> Terraform DR provisioning (`infra/dr/`), GitHub Actions GHCR publishing (`.github/workflows/publish-dr-images.yml`), parameterized `docker-compose.dr.yml`, and `scripts/deploy-dr.sh` are implemented in the repository. Until GHCR images are published and the automated flow is validated end-to-end, use the manual `linux/amd64` build/transfer flow in Section 7.
+>
+> **Current Validation Limitations:**
+> 1. `.github/workflows/publish-dr-images.yml` has been created, but the GHCR publishing workflow has **not** run yet.
+> 2. `scripts/deploy-dr.sh` has passed static checks (`bash -n`), but has **not** been tested against a live DR EC2 instance.
+> 3. The corrected 300-second EBS detection wait in `infra/dr/cloud-init/bootstrap.sh.tftpl` has **not** been validated on a fresh Terraform-created EC2 instance.
+> 4. The second Terraform-managed DR instance (`i-079390a922985497a`) required manual bootstrap repair after the earlier 90-second EBS detection timeout.
 
-1. **Terraform (Infrastructure as Code):**
-   * Codify VPC/subnet references, DR security group, `t3.micro` EC2 (IMDSv2, hop limit `2`), `5 GB` `gp3` EBS attachment, and `recoverbox-ec2-role` binding into parameterized Terraform modules with `env=dr` / `temporary=true` tagging for one-command `terraform apply` and `terraform destroy`.
-2. **GitHub Actions + GHCR (Container Delivery):**
-   * Build multi-arch or `linux/amd64` images on merge to `main`, push signed `ghcr.io/<org>/recoverbox-backend` and `ghcr.io/<org>/recoverbox-frontend` tags, and eliminate manual `docker save` / `scp` / `docker load` steps during DR provisioning.
-3. **Automated DR Bootstrap & Verification:**
-   * Pass `cloud-init` user-data to format/mount `/srv/app-data`, pull GHCR images, start Compose, invoke `POST /api/recovery/:backupId/restore`, and assert `/api/health` + checksum verification automatically.
+1. **Terraform (`infra/dr/`):**
+   * References existing VPC/subnet/IAM profile via `data` sources, provisions the dedicated `/32` SG, `t3.micro` EC2 (IMDSv2, hop limit `2`), and `5 GB` `gp3` EBS volume, and runs `cloud-init/bootstrap.sh.tftpl` to format/mount `/srv/app-data` and install Docker.
+2. **GitHub Actions + GHCR (`.github/workflows/publish-dr-images.yml`):**
+   * Runs backend tests (`node --test backend/tests/*.test.js`) and frontend build (`npm run build`), then pushes versioned `linux/amd64` images (`sha-<short_sha>`, `main`, and optional custom `image_tag`) to `ghcr.io/heyrevath/recoverbox-backend` and `ghcr.io/heyrevath/recoverbox-frontend` using `GITHUB_TOKEN` (`packages: write`).
+3. **Automated DR Deployment (`scripts/deploy-dr.sh`):**
+   * Resolves `instance_id` from `terraform -chdir=infra/dr output -raw instance_id`, queries AWS for the live public IP, verifies `/srv/app-data` mount/writability, optionally performs ephemeral `docker login`/`logout` if `GHCR_READ_TOKEN` is set for private packages, preserves any existing `.env` (or generates a fresh `API_AUTH_TOKEN`), runs `docker compose -f docker-compose.dr.yml pull && up -d`, and verifies `/`, `/api/health`, EBS, S3, auth enforcement (`401`), and `/api/monitoring/*`.
