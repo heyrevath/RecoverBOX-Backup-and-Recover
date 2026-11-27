@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily 02:00 AM Asia/Kolkata S3 Backup Timer for RecoverBOX
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 Asia/Kolkata
+Persistent=true
+RandomizedDelaySec=5m
+AccuracySec=1m
+Unit=recoverbox-daily-backup.service
+
+[Install]
+WantedBy=timers.target

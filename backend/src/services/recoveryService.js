@@ -2,6 +2,7 @@ import fs from 'fs/promises'
 import fsSync from 'fs'
 import path from 'path'
 import crypto from 'crypto'
+import { performance } from 'perf_hooks'
 import { Transform } from 'stream'
 import { pipeline } from 'stream/promises'
 import { v4 as uuidv4 } from 'uuid'
@@ -14,6 +15,24 @@ import { activityLogService } from './activityLogService.js'
 
 const VALID_CONFLICT_POLICIES = new Set(['skip', 'rename', 'overwrite'])
 const VALID_DESTINATION_MODES = new Set(['staging', 'primary'])
+
+function roundMs(ms) {
+  return Math.round(ms * 1000) / 1000
+}
+
+function logRecoveryPhase(recoveryId, phase, status, durationMs, extra = {}) {
+  console.log(
+    JSON.stringify({
+      event: 'recovery_phase',
+      recoveryId,
+      phase,
+      status,
+      durationMs: roundMs(durationMs),
+      timestamp: new Date().toISOString(),
+      ...extra,
+    })
+  )
+}
 
 function makeSafeStagingFilename(originalName, usedNames) {
   const safeBase = path.basename(String(originalName || 'restored-file'))
@@ -285,7 +304,17 @@ export const recoveryService = {
       throw err
     }
 
+    const manifestStartedAt = new Date().toISOString()
+    const manifestStartPerf = performance.now()
     const { backupId: safeId, manifest } = await s3BackupService.validateManifestForRecovery(backupId)
+    const manifestDurationMs = roundMs(performance.now() - manifestStartPerf)
+    const manifestCompletedAt = new Date().toISOString()
+    const manifestTiming = {
+      startedAt: manifestStartedAt,
+      completedAt: manifestCompletedAt,
+      durationMs: manifestDurationMs,
+      status: 'completed',
+    }
     const localBackup = await metadataStore.getBackupById(safeId)
 
     if (localBackup?.status === 'failed' || localBackup?.verificationStatus === 'failed') {
@@ -343,7 +372,15 @@ export const recoveryService = {
       skippedFiles: [],
       failedFiles: [],
       postRestoreVerification: null,
+      timing: {
+        manifestValidation: manifestTiming,
+      },
       errors: [],
+    })
+
+    logRecoveryPhase(recoveryId, 'manifestValidation', 'completed', manifestDurationMs, {
+      backupId: safeId,
+      destinationMode,
     })
 
     await activityLogService.recordActivity({
@@ -361,6 +398,7 @@ export const recoveryService = {
         destinationMode,
         conflictPolicy,
         allowUnverified,
+        manifestTiming,
       }).catch((err) => {
         console.error(`[Recovery ${recoveryId}] Unhandled execution error:`, err)
       })
@@ -369,10 +407,30 @@ export const recoveryService = {
     return initialJob
   },
 
-  async executeRestore(recoveryId, manifest, { targetDir, destinationMode = 'staging', conflictPolicy, allowUnverified }) {
+  async executeRestore(
+    recoveryId,
+    manifest,
+    { targetDir, destinationMode = 'staging', conflictPolicy, allowUnverified, manifestTiming = null }
+  ) {
+    const overallStartedAt = new Date().toISOString()
+    const overallStartPerf = performance.now()
+    const timing = {
+      manifestValidation: manifestTiming || null,
+      documentDownload: { startedAt: null, completedAt: null, durationMs: 0, status: 'skipped', fileCount: 0, totalBytes: 0 },
+      documentWrite: { startedAt: null, completedAt: null, durationMs: 0, status: 'skipped', fileCount: 0 },
+      postRestoreVerification: { startedAt: null, completedAt: null, durationMs: 0, status: 'skipped' },
+      metadataDownload: { startedAt: null, completedAt: null, durationMs: 0, status: 'skipped', fileCount: 0 },
+      metadataRestore: { startedAt: null, completedAt: null, durationMs: 0, status: 'skipped' },
+      overall: { startedAt: overallStartedAt, completedAt: null, durationMs: 0, totalWithManifestValidationMs: null, status: 'in-progress', failedPhase: null },
+    }
+    let activePhase = 'documentDownload'
+    let activePhaseStartPerf = overallStartPerf
+
     const s3 = getS3Client()
     const bucket = config.aws.s3Bucket
     const existingFiles = destinationMode === 'primary' ? await metadataStore.listFiles() : []
+    const preRestoreFileCount = existingFiles.length
+    const wasFreshPrimaryInstance = destinationMode === 'primary' && preRestoreFileCount === 0
     const usedStagingNames = new Set()
 
     const restoredFiles = []
@@ -384,6 +442,10 @@ export const recoveryService = {
     try {
       await fs.mkdir(targetDir, { recursive: true })
       const entries = manifest.files || []
+      let downloadAccumMs = 0
+      let writeAccumMs = 0
+      let downloadFailedCount = 0
+      let writeFailedCount = 0
 
       for (let i = 0; i < entries.length; i += 1) {
         const entry = entries[i]
@@ -412,8 +474,20 @@ export const recoveryService = {
         const tmpPath = assertInsideDir(targetDir, path.join(targetDir, `.restore-${recoveryId}-${uuidv4()}.tmp`))
 
         let movedToFinal = false
+        let inWritePhase = false
+        activePhase = 'documentDownload'
+        activePhaseStartPerf = performance.now()
+        if (!timing.documentDownload.startedAt) {
+          timing.documentDownload.startedAt = new Date().toISOString()
+        }
         try {
+          const dlStartPerf = activePhaseStartPerf
           const { sha256, byteCount } = await streamS3ObjectToTempFile(s3, bucket, entry.key, tmpPath)
+          downloadAccumMs += performance.now() - dlStartPerf
+          timing.documentDownload.completedAt = new Date().toISOString()
+          timing.documentDownload.durationMs = roundMs(downloadAccumMs)
+          timing.documentDownload.fileCount += 1
+          timing.documentDownload.totalBytes += byteCount
 
           const expectedSize = typeof entry.size === 'number' ? entry.size : Number(entry.size)
           if (Number.isFinite(expectedSize) && byteCount !== expectedSize) {
@@ -428,6 +502,13 @@ export const recoveryService = {
             throw new Error(`Missing SHA-256 checksum in manifest for "${entry.originalName}".`)
           }
 
+          inWritePhase = true
+          activePhase = 'documentWrite'
+          activePhaseStartPerf = performance.now()
+          if (!timing.documentWrite.startedAt) {
+            timing.documentWrite.startedAt = new Date().toISOString()
+          }
+          const wrStartPerf = activePhaseStartPerf
           await fs.rename(tmpPath, finalPath)
           movedToFinal = true
 
@@ -519,8 +600,26 @@ export const recoveryService = {
             }
           }
 
+          writeAccumMs += performance.now() - activePhaseStartPerf
+          timing.documentWrite.completedAt = new Date().toISOString()
+          timing.documentWrite.durationMs = roundMs(writeAccumMs)
+          timing.documentWrite.fileCount += 1
+
           restoredBytes += byteCount
         } catch (fileErr) {
+          if (inWritePhase) {
+            writeAccumMs += performance.now() - activePhaseStartPerf
+            timing.documentWrite.completedAt = new Date().toISOString()
+            timing.documentWrite.durationMs = roundMs(writeAccumMs)
+            writeFailedCount += 1
+            if (!timing.overall.failedPhase) timing.overall.failedPhase = 'documentWrite'
+          } else {
+            downloadAccumMs += performance.now() - activePhaseStartPerf
+            timing.documentDownload.completedAt = new Date().toISOString()
+            timing.documentDownload.durationMs = roundMs(downloadAccumMs)
+            downloadFailedCount += 1
+            if (!timing.overall.failedPhase) timing.overall.failedPhase = 'documentDownload'
+          }
           if (!movedToFinal) {
             await safeUnlink(tmpPath)
           }
@@ -550,7 +649,26 @@ export const recoveryService = {
         })
       }
 
+      if (timing.documentDownload.startedAt) {
+        timing.documentDownload.status =
+          downloadFailedCount === 0 ? 'completed' : timing.documentDownload.fileCount > 0 ? 'partial' : 'failed'
+        logRecoveryPhase(recoveryId, 'documentDownload', timing.documentDownload.status, timing.documentDownload.durationMs, {
+          fileCount: timing.documentDownload.fileCount,
+          totalBytes: timing.documentDownload.totalBytes,
+        })
+      }
+      if (timing.documentWrite.startedAt) {
+        timing.documentWrite.status =
+          writeFailedCount === 0 ? 'completed' : timing.documentWrite.fileCount > 0 ? 'partial' : 'failed'
+        logRecoveryPhase(recoveryId, 'documentWrite', timing.documentWrite.status, timing.documentWrite.durationMs, {
+          fileCount: timing.documentWrite.fileCount,
+        })
+      }
+
       // Post-restoration integrity verification on disk
+      activePhase = 'postRestoreVerification'
+      activePhaseStartPerf = performance.now()
+      timing.postRestoreVerification.startedAt = new Date().toISOString()
       const missingFiles = []
       const mismatchedFiles = []
       let verifiedFileCount = 0
@@ -584,13 +702,28 @@ export const recoveryService = {
         mismatchedFiles.length === 0 &&
         verifiedFileCount === expectedPostVerifyCount
 
+      const postVerifyVerifiedAt = new Date().toISOString()
+      timing.postRestoreVerification.completedAt = postVerifyVerifiedAt
+      timing.postRestoreVerification.durationMs = roundMs(performance.now() - activePhaseStartPerf)
+      timing.postRestoreVerification.status = postVerified ? 'completed' : 'failed'
+      if (!postVerified && !timing.overall.failedPhase) {
+        timing.overall.failedPhase = 'postRestoreVerification'
+      }
+      logRecoveryPhase(
+        recoveryId,
+        'postRestoreVerification',
+        timing.postRestoreVerification.status,
+        timing.postRestoreVerification.durationMs,
+        { verifiedFileCount, expectedFileCount: expectedPostVerifyCount }
+      )
+
       const postRestoreVerification = {
         verified: postVerified,
         expectedFileCount: expectedPostVerifyCount,
         verifiedFileCount,
         missingFiles,
         mismatchedFiles,
-        verifiedAt: new Date().toISOString(),
+        verifiedAt: postVerifyVerifiedAt,
       }
 
       const finalStatus =
@@ -600,10 +733,118 @@ export const recoveryService = {
             ? 'partial'
             : 'failed'
 
+      let metadataRestored = { restored: false, reason: 'not_applicable', restoredFiles: [] }
+      if (
+        wasFreshPrimaryInstance &&
+        finalStatus === 'completed' &&
+        Array.isArray(manifest?.metadata?.files) &&
+        manifest.metadata.files.length > 0
+      ) {
+        const ALLOWED_METADATA_FILENAMES = new Set([
+          'files.json',
+          'backups.json',
+          'recovery.json',
+          'activity-logs.json',
+        ])
+        activePhase = 'metadataDownload'
+        activePhaseStartPerf = performance.now()
+        timing.metadataDownload.startedAt = new Date().toISOString()
+        let inMetaRestorePhase = false
+        try {
+          const snapshotByFilename = Object.create(null)
+          for (const metaEntry of manifest.metadata.files) {
+            const metaFilename = metaEntry?.filename
+            if (typeof metaFilename !== 'string' || !ALLOWED_METADATA_FILENAMES.has(metaFilename)) {
+              throw new Error(`Unexpected metadata filename "${String(metaFilename || '')}".`)
+            }
+            const objRes = await s3.send(
+              new GetObjectCommand({
+                Bucket: bucket,
+                Key: metaEntry.key,
+              })
+            )
+            if (objRes.ServerSideEncryption !== 'AES256') {
+              throw new Error(
+                `Metadata object "${metaFilename}" is not encrypted with AES256 (found: ${objRes.ServerSideEncryption || 'none'}).`
+              )
+            }
+            const chunks = []
+            for await (const chunk of objRes.Body) {
+              chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+            }
+            const buf = Buffer.concat(chunks)
+            if (Number.isFinite(Number(metaEntry.size)) && buf.length !== Number(metaEntry.size)) {
+              throw new Error(`Metadata size mismatch for "${metaFilename}".`)
+            }
+            if (!metaEntry.sha256) {
+              throw new Error(`Missing SHA-256 checksum in manifest for metadata "${metaFilename}".`)
+            }
+            const actualHash = crypto.createHash('sha256').update(buf).digest('hex')
+            if (actualHash !== metaEntry.sha256) {
+              throw new Error(`Metadata SHA-256 mismatch for "${metaFilename}".`)
+            }
+            snapshotByFilename[metaFilename] = buf
+            timing.metadataDownload.fileCount += 1
+          }
+          timing.metadataDownload.completedAt = new Date().toISOString()
+          timing.metadataDownload.durationMs = roundMs(performance.now() - activePhaseStartPerf)
+          timing.metadataDownload.status = 'completed'
+          logRecoveryPhase(recoveryId, 'metadataDownload', 'completed', timing.metadataDownload.durationMs, {
+            fileCount: timing.metadataDownload.fileCount,
+          })
+
+          inMetaRestorePhase = true
+          activePhase = 'metadataRestore'
+          activePhaseStartPerf = performance.now()
+          timing.metadataRestore.startedAt = new Date().toISOString()
+          metadataRestored = await metadataStore.restoreMetadataSnapshotIfFresh(snapshotByFilename, {
+            currentRecoveryId: recoveryId,
+            preRestoreFileCount,
+            allowedDiskFilenames: restoredFiles.map((rf) => rf.storedFilename).filter(Boolean),
+          })
+          timing.metadataRestore.completedAt = new Date().toISOString()
+          timing.metadataRestore.durationMs = roundMs(performance.now() - activePhaseStartPerf)
+          timing.metadataRestore.status = metadataRestored.restored ? 'completed' : 'skipped'
+          if (!metadataRestored.restored && metadataRestored.reason) {
+            errors.push(`Metadata restore skipped: ${metadataRestored.reason}`)
+          }
+          logRecoveryPhase(recoveryId, 'metadataRestore', timing.metadataRestore.status, timing.metadataRestore.durationMs, {
+            restoredFiles: metadataRestored.restoredFiles,
+          })
+        } catch (metaRestoreErr) {
+          const phaseDurationMs = roundMs(performance.now() - activePhaseStartPerf)
+          const failedMetaPhase = inMetaRestorePhase ? 'metadataRestore' : 'metadataDownload'
+          timing[failedMetaPhase].completedAt = new Date().toISOString()
+          timing[failedMetaPhase].durationMs = phaseDurationMs
+          timing[failedMetaPhase].status = 'failed'
+          if (!timing.overall.failedPhase) timing.overall.failedPhase = failedMetaPhase
+          logRecoveryPhase(recoveryId, failedMetaPhase, 'failed', phaseDurationMs, {
+            error: metaRestoreErr.message,
+          })
+          errors.push(`Metadata restore skipped: ${metaRestoreErr.message}`)
+          metadataRestored = { restored: false, reason: metaRestoreErr.message, restoredFiles: [] }
+        }
+      }
+
+      const overallCompletedAt = new Date().toISOString()
+      const overallDurationMs = roundMs(performance.now() - overallStartPerf)
+      timing.overall.completedAt = overallCompletedAt
+      timing.overall.durationMs = overallDurationMs
+      timing.overall.status = finalStatus
+      timing.overall.totalWithManifestValidationMs =
+        typeof timing.manifestValidation?.durationMs === 'number'
+          ? roundMs(timing.manifestValidation.durationMs + overallDurationMs)
+          : overallDurationMs
+      logRecoveryPhase(recoveryId, 'overall', finalStatus, overallDurationMs, {
+        failedPhase: timing.overall.failedPhase,
+        restoredFileCount: restoredFiles.length,
+        restoredBytes,
+      })
+
       await metadataStore.updateRecoveryJob(recoveryId, {
         status: finalStatus,
         progress: 100,
-        completedAt: new Date().toISOString(),
+        completedAt: overallCompletedAt,
         restoredFileCount: restoredFiles.length,
         skippedFileCount: skippedFiles.length,
         failedFileCount: failedFiles.length,
@@ -612,6 +853,8 @@ export const recoveryService = {
         skippedFiles,
         failedFiles,
         postRestoreVerification,
+        metadataRestored,
+        timing,
         errors,
       })
 
@@ -624,10 +867,36 @@ export const recoveryService = {
         user: 'system',
       })
     } catch (fatalErr) {
+      const fatalNow = new Date().toISOString()
+      const activeDurationMs = roundMs(performance.now() - activePhaseStartPerf)
+      if (timing[activePhase]) {
+        timing[activePhase].completedAt = fatalNow
+        timing[activePhase].durationMs = activeDurationMs
+        timing[activePhase].status = 'failed'
+      }
+      const overallDurationMs = roundMs(performance.now() - overallStartPerf)
+      const fatalStatus = restoredFiles.length > 0 ? 'partial' : 'failed'
+      timing.overall.completedAt = fatalNow
+      timing.overall.durationMs = overallDurationMs
+      timing.overall.status = fatalStatus
+      timing.overall.failedPhase = activePhase
+      timing.overall.totalWithManifestValidationMs =
+        typeof timing.manifestValidation?.durationMs === 'number'
+          ? roundMs(timing.manifestValidation.durationMs + overallDurationMs)
+          : overallDurationMs
+      logRecoveryPhase(recoveryId, activePhase, 'failed', activeDurationMs, {
+        fatal: true,
+        error: fatalErr?.message || 'Fatal recovery execution error.',
+      })
+      logRecoveryPhase(recoveryId, 'overall', fatalStatus, overallDurationMs, {
+        failedPhase: activePhase,
+        fatal: true,
+      })
+
       errors.push(fatalErr?.message || 'Fatal recovery execution error.')
       await metadataStore.updateRecoveryJob(recoveryId, {
-        status: restoredFiles.length > 0 ? 'partial' : 'failed',
-        completedAt: new Date().toISOString(),
+        status: fatalStatus,
+        completedAt: fatalNow,
         restoredFileCount: restoredFiles.length,
         skippedFileCount: skippedFiles.length,
         failedFileCount: failedFiles.length,
@@ -635,6 +904,7 @@ export const recoveryService = {
         restoredFiles,
         skippedFiles,
         failedFiles,
+        timing,
         errors,
       })
     }

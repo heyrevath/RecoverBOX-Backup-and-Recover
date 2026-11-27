@@ -1,0 +1,27 @@
+[Unit]
+Description=RecoverBOX Automated Daily S3 Backup
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/recoverbox-app
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 /home/ubuntu/recoverbox-app/scripts/daily-s3-backup.py
+TimeoutStartSec=1900
+StandardOutput=journal
+StandardError=journal
+
+# Security hardening (allows reading backend/.env, writing lock in /tmp, and localhost HTTP)
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadOnlyPaths=/home/ubuntu/recoverbox-app/backend/.env /home/ubuntu/recoverbox-app/scripts
+ReadWritePaths=/tmp
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target

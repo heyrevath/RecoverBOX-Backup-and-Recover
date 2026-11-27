@@ -8,19 +8,30 @@ import { localStorageService } from '../services/localStorageService.js'
 import { s3BackupService } from '../services/aws/s3BackupService.js'
 import { activityLogService } from '../services/activityLogService.js'
 
-const router = Router()
+const DEFAULT_STALE_BACKUP_MS = Number(process.env.BACKUP_STALE_TIMEOUT_MS) || 30 * 60 * 1000
+const defaultActiveBackupIds = new Set()
 
-const VALID_TYPES = new Set(['snapshot', 'full', 'incremental'])
+export function createBackupRouter({
+  metadataStore: store = metadataStore,
+  localStorageService: localStore = localStorageService,
+  s3BackupService: s3Service = s3BackupService,
+  activityLogService: logService = activityLogService,
+  activeBackupIds = defaultActiveBackupIds,
+  staleAfterMs = DEFAULT_STALE_BACKUP_MS,
+} = {}) {
+  const router = Router()
+
+  const VALID_TYPES = new Set(['snapshot', 'full', 'incremental'])
 
 // GET /api/backups — list persistent backup history (or live S3 backups with ?source=s3)
 router.get('/', async (req, res, next) => {
   try {
     if (req.query.source === 's3') {
-      const backups = await s3BackupService.listS3Backups()
+      const backups = await s3Service.listS3Backups()
       return res.json({ backups, source: 's3' })
     }
 
-    const backups = await metadataStore.listBackups()
+    const backups = await store.listBackups()
     res.json({ backups })
   } catch (err) {
     next(err)
@@ -31,11 +42,11 @@ router.get('/', async (req, res, next) => {
 router.get('/:id', async (req, res, next) => {
   try {
     if (req.query.source === 's3') {
-      const s3Meta = await s3BackupService.getS3BackupMetadata(req.params.id)
+      const s3Meta = await s3Service.getS3BackupMetadata(req.params.id)
       return res.json({ backup: s3Meta.manifest || s3Meta, s3Metadata: s3Meta })
     }
 
-    const backup = await metadataStore.getBackupById(req.params.id)
+    const backup = await store.getBackupById(req.params.id)
     if (!backup) {
       return res.status(404).json({
         error: 'Not Found',
@@ -44,7 +55,7 @@ router.get('/:id', async (req, res, next) => {
     }
 
     if (req.query.includeManifest === 'true' && backup.storageProvider === 'aws-s3') {
-      const s3Meta = await s3BackupService.getS3BackupMetadata(backup.id)
+      const s3Meta = await s3Service.getS3BackupMetadata(backup.id)
       return res.json({ backup, s3Metadata: s3Meta })
     }
 
@@ -63,6 +74,8 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
       type = 'snapshot',
       retentionDays = 30,
       target = 'local',
+      scheduled = false,
+      scheduleDate: rawScheduleDate,
     } = req.body || {}
 
     if (!VALID_TYPES.has(type)) {
@@ -80,20 +93,30 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
       })
     }
 
+    const isScheduled = scheduled === true
+    const todayDate = new Date().toISOString().slice(0, 10)
+    const scheduleDate =
+      isScheduled && typeof rawScheduleDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawScheduleDate.trim())
+        ? rawScheduleDate.trim()
+        : isScheduled
+          ? todayDate
+          : null
+
     const backupId = `bkp-${uuidv4().slice(0, 8)}`
+    const defaultName = isScheduled ? `daily-s3-${scheduleDate}` : `backup-${source}-${todayDate}`
     const backupName =
       typeof name === 'string' && name.trim()
         ? name.trim().slice(0, 120)
-        : `backup-${source}-${new Date().toISOString().slice(0, 10)}`
+        : defaultName
 
-    const files = await metadataStore.listFiles()
+    const files = await store.listFiles()
 
     if (target === 's3') {
       // Fail fast with real AWS error if not configured, credentials missing, or bucket inaccessible
-      await s3BackupService.verifyBucketAccess()
+      await s3Service.verifyBucketAccess()
 
       const createdAt = new Date().toISOString()
-      const initialRecord = await metadataStore.addBackup({
+      const candidateRecord = {
         id: backupId,
         name: backupName,
         source,
@@ -105,15 +128,39 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
         fileCount: files.length,
         storageProvider: 'aws-s3',
         s3Bucket: config.aws.s3Bucket,
+        triggerSource: isScheduled ? 'scheduled' : 'manual',
+        ...(scheduleDate ? { scheduleDate } : {}),
         createdAt,
+        lastProgressAt: createdAt,
         retentionDays: parsedRetention,
+      }
+
+      const slot = await store.acquireS3BackupSlot(candidateRecord, {
+        scheduled: isScheduled,
+        scheduleDate,
+        staleAfterMs,
+        isActivelyRunning: (id) => activeBackupIds.has(id),
       })
 
-      await activityLogService.recordActivity({
+      if (!slot.acquired) {
+        const isDupSchedule = slot.reason === 'DUPLICATE_SCHEDULED_BACKUP'
+        return res.status(409).json({
+          error: slot.reason,
+          message: isDupSchedule
+            ? `A scheduled S3 backup for ${scheduleDate} has already completed (${slot.conflictingBackup?.id}).`
+            : `An S3 backup is already running (${slot.conflictingBackup?.id}). Wait for it to finish before starting another.`,
+          conflictingBackupId: slot.conflictingBackup?.id || null,
+        })
+      }
+
+      const initialRecord = slot.backup
+      activeBackupIds.add(backupId)
+
+      await logService.recordActivity({
         type: 'backup',
         level: 'info',
         action: 'backup_initiated',
-        message: `Initiated S3 backup "${backupName}" (${files.length} file(s)).`,
+        message: `Initiated ${isScheduled ? 'scheduled ' : ''}S3 backup "${backupName}" (${files.length} file(s)).`,
         resource: backupId,
         user: req.user?.id || 'admin',
       })
@@ -121,7 +168,7 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
       // Run multipart S3 upload asynchronously while updating persistent status/progress
       setImmediate(async () => {
         try {
-          const s3Result = await s3BackupService.uploadFilesToS3(
+          const s3Result = await s3Service.uploadFilesToS3(
             backupId,
             files,
             {
@@ -132,11 +179,14 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
               createdAt,
             },
             async ({ progress }) => {
-              await metadataStore.updateBackup(backupId, { progress })
+              await store.updateBackup(backupId, {
+                progress,
+                lastProgressAt: new Date().toISOString(),
+              })
             }
           )
 
-          await metadataStore.updateBackup(backupId, {
+          await store.updateBackup(backupId, {
             status: 'completed',
             progress: 100,
             size: Number((s3Result.totalBytes / (1024 * 1024)).toFixed(2)),
@@ -146,23 +196,25 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
             s3Prefix: s3Result.prefix,
             manifestKey: s3Result.manifestKey,
             completedAt: new Date().toISOString(),
+            lastProgressAt: new Date().toISOString(),
           })
 
-          await activityLogService.recordActivity({
+          await logService.recordActivity({
             type: 'backup',
             level: 'info',
             action: 'backup_completed',
-            message: `Completed S3 backup "${backupName}" (${s3Result.fileCount} file(s), ${s3Result.totalBytes} bytes).`,
+            message: `Completed ${isScheduled ? 'scheduled ' : ''}S3 backup "${backupName}" (${s3Result.fileCount} file(s), ${s3Result.totalBytes} bytes).`,
             resource: backupId,
             user: req.user?.id || 'admin',
           })
         } catch (awsErr) {
-          await metadataStore.updateBackup(backupId, {
+          await store.updateBackup(backupId, {
             status: 'failed',
             error: awsErr.message,
+            completedAt: new Date().toISOString(),
           })
 
-          await activityLogService.recordActivity({
+          await logService.recordActivity({
             type: 'backup',
             level: 'high',
             action: 'backup_failed',
@@ -170,6 +222,8 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
             resource: backupId,
             user: req.user?.id || 'admin',
           })
+        } finally {
+          activeBackupIds.delete(backupId)
         }
       })
 
@@ -180,10 +234,10 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
     }
 
     // Default local snapshot
-    const snapshot = await localStorageService.createLocalSnapshot(backupId, files)
+    const snapshot = await localStore.createLocalSnapshot(backupId, files)
     const sizeMB = Number((snapshot.totalBytes / (1024 * 1024)).toFixed(2))
 
-    const record = await metadataStore.addBackup({
+    const record = await store.addBackup({
       id: backupId,
       name: backupName,
       source,
@@ -199,7 +253,7 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
       retentionDays: parsedRetention,
     })
 
-    await activityLogService.recordActivity({
+    await logService.recordActivity({
       type: 'backup',
       level: 'info',
       action: 'backup_completed',
@@ -217,10 +271,10 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
 // POST /api/backups/:id/verify — verify integrity of a local or S3 backup
 router.post('/:id/verify', mutationLimiter, authorize(['admin']), async (req, res, next) => {
   try {
-    const existing = await metadataStore.getBackupById(req.params.id)
+    const existing = await store.getBackupById(req.params.id)
 
     if (!existing) {
-      if (!s3BackupService.isConfigured()) {
+      if (!s3Service.isConfigured()) {
         return res.status(404).json({
           error: 'Not Found',
           message: 'Backup record not found.',
@@ -228,11 +282,11 @@ router.post('/:id/verify', mutationLimiter, authorize(['admin']), async (req, re
       }
 
       // Support verifying backups discovered directly from S3 (e.g. replacement EC2 with empty backups.json)
-      const s3Meta = await s3BackupService.getS3BackupMetadata(req.params.id)
-      const verification = await s3BackupService.verifyS3Backup(req.params.id)
+      const s3Meta = await s3Service.getS3BackupMetadata(req.params.id)
+      const verification = await s3Service.verifyS3Backup(req.params.id)
       const manifest = s3Meta.manifest
 
-      const persisted = await metadataStore.addBackup({
+      const persisted = await store.addBackup({
         id: manifest?.backupId || req.params.id,
         name: manifest?.name || req.params.id,
         source: manifest?.source || 's3',
@@ -259,7 +313,7 @@ router.post('/:id/verify', mutationLimiter, authorize(['admin']), async (req, re
         },
       })
 
-      await activityLogService.recordActivity({
+      await logService.recordActivity({
         type: 'backup',
         level: verification.verified ? 'info' : 'high',
         action: 'backup_verified',
@@ -283,10 +337,10 @@ router.post('/:id/verify', mutationLimiter, authorize(['admin']), async (req, re
 
     const verification =
       existing.storageProvider === 'aws-s3'
-        ? await s3BackupService.verifyS3Backup(existing.id)
-        : await localStorageService.verifyLocalSnapshot(existing.id)
+        ? await s3Service.verifyS3Backup(existing.id)
+        : await localStore.verifyLocalSnapshot(existing.id)
 
-    const updatedBackup = await metadataStore.updateBackup(existing.id, {
+    const updatedBackup = await store.updateBackup(existing.id, {
       verificationStatus: verification.verified ? 'verified' : 'failed',
       lastVerifiedAt: verification.verifiedAt,
       verificationSummary: {
@@ -297,7 +351,7 @@ router.post('/:id/verify', mutationLimiter, authorize(['admin']), async (req, re
       },
     })
 
-    await activityLogService.recordActivity({
+    await logService.recordActivity({
       type: 'backup',
       level: verification.verified ? 'info' : 'high',
       action: 'backup_verified',
@@ -318,7 +372,7 @@ router.post('/:id/verify', mutationLimiter, authorize(['admin']), async (req, re
 // DELETE /api/backups/:id — delete backup record & local/S3 backup artifacts
 router.delete('/:id', authorize(['admin']), async (req, res, next) => {
   try {
-    const existing = await metadataStore.getBackupById(req.params.id)
+    const existing = await store.getBackupById(req.params.id)
     if (!existing) {
       return res.status(404).json({
         error: 'Not Found',
@@ -327,14 +381,14 @@ router.delete('/:id', authorize(['admin']), async (req, res, next) => {
     }
 
     if (existing.storageProvider === 'aws-s3') {
-      await s3BackupService.deleteBackupFromS3(existing.id)
+      await s3Service.deleteBackupFromS3(existing.id)
     } else {
-      await localStorageService.deleteLocalSnapshot(existing.id)
+      await localStore.deleteLocalSnapshot(existing.id)
     }
 
-    await metadataStore.removeBackup(existing.id)
+    await store.removeBackup(existing.id)
 
-    await activityLogService.recordActivity({
+    await logService.recordActivity({
       type: 'backup',
       level: 'medium',
       action: 'backup_deleted',
@@ -352,4 +406,7 @@ router.delete('/:id', authorize(['admin']), async (req, res, next) => {
   }
 })
 
-export default router
+  return router
+}
+
+export default createBackupRouter()

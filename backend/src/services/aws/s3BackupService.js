@@ -14,6 +14,7 @@ import { getS3Client } from './awsClient.js'
 import { s3StorageService } from './s3StorageService.js'
 import { config } from '../../config/env.js'
 import { localStorageService } from '../localStorageService.js'
+import { metadataStore } from '../metadataStore.js'
 
 function mapAwsError(err, fallbackMessage = 'AWS S3 operation failed.') {
   const name = err?.name || ''
@@ -300,6 +301,49 @@ export const s3BackupService = {
         }
       }
 
+      const metadataSnapshot =
+        metadata.metadataSnapshot || (await metadataStore.snapshotMetadataFiles({ excludeBackupId: safeBackupId }))
+      const metadataPrefix = `${prefix}metadata/`
+      const uploadedMetadataEntries = []
+      let metadataTotalBytes = 0
+
+      for (const metaFile of metadataSnapshot.files || []) {
+        const safeFilename = path.basename(metaFile.filename)
+        const metaKey = `${metadataPrefix}${safeFilename}`
+        const bodyBuf = Buffer.isBuffer(metaFile.content)
+          ? metaFile.content
+          : Buffer.from(String(metaFile.content || ''), 'utf8')
+        const metaSha256 =
+          metaFile.sha256 || crypto.createHash('sha256').update(bodyBuf).digest('hex')
+
+        await s3.send(
+          new PutObjectCommand({
+            Bucket: config.aws.s3Bucket,
+            Key: metaKey,
+            Body: bodyBuf,
+            ContentType: 'application/json',
+            ServerSideEncryption: 'AES256',
+            Metadata: {
+              'backup-id': String(safeBackupId),
+              'metadata-file': safeFilename,
+              sha256: metaSha256,
+              'checksum-algorithm': 'SHA-256',
+              'snapshot-timestamp': String(metaFile.snapshotTimestamp || metadataSnapshot.snapshotTimestamp),
+            },
+          })
+        )
+        uploadedKeys.push(metaKey)
+        metadataTotalBytes += bodyBuf.length
+        uploadedMetadataEntries.push({
+          filename: safeFilename,
+          key: metaKey,
+          size: bodyBuf.length,
+          sha256: metaSha256,
+          checksumAlgorithm: 'SHA-256',
+          snapshotTimestamp: metaFile.snapshotTimestamp || metadataSnapshot.snapshotTimestamp,
+        })
+      }
+
       const manifestKey = `${prefix}manifest.json`
       const manifest = {
         backupId: safeBackupId,
@@ -317,6 +361,13 @@ export const s3BackupService = {
         fileCount: uploadedEntries.length,
         totalBytes,
         files: uploadedEntries,
+        metadata: {
+          prefix: metadataPrefix,
+          snapshotTimestamp: metadataSnapshot.snapshotTimestamp,
+          fileCount: uploadedMetadataEntries.length,
+          totalBytes: metadataTotalBytes,
+          files: uploadedMetadataEntries,
+        },
       }
 
       const manifestBody = JSON.stringify(manifest, null, 2)
@@ -665,11 +716,106 @@ export const s3BackupService = {
       }
     }
 
+    const metadataPrefix = `${prefix}metadata/`
+    const metadataEntries = Array.isArray(manifest?.metadata?.files) ? manifest.metadata.files : null
+    const metadataVerification = {
+      present: Boolean(metadataEntries),
+      checkedFiles: 0,
+      missingKeys: [],
+      mismatchedKeys: [],
+      verified: true,
+    }
+
+    if (metadataEntries) {
+      for (const metaEntry of metadataEntries) {
+        const metaKey = metaEntry?.key
+        if (!isValidBackupObjectKey(metaKey, metadataPrefix)) {
+          errors.push(`Rejected invalid or out-of-scope metadata key "${String(metaKey || '')}".`)
+          metadataVerification.mismatchedKeys.push({
+            key: String(metaKey || ''),
+            filename: metaEntry?.filename || null,
+            reason: 'invalid_key_prefix',
+          })
+          continue
+        }
+
+        metadataVerification.checkedFiles += 1
+
+        try {
+          const metaObjRes = await s3.send(
+            new GetObjectCommand({
+              Bucket: config.aws.s3Bucket,
+              Key: metaKey,
+            })
+          )
+
+          const actualSize = metaObjRes.ContentLength ?? null
+          const expectedSize = typeof metaEntry.size === 'number' ? metaEntry.size : Number(metaEntry.size)
+          if (Number.isFinite(expectedSize) && actualSize !== expectedSize) {
+            metadataVerification.mismatchedKeys.push({
+              key: metaKey,
+              filename: metaEntry.filename || null,
+              reason: 'size_mismatch',
+              expectedSize,
+              actualSize,
+            })
+          }
+
+          const encryption = metaObjRes.ServerSideEncryption || null
+          if (encryption !== 'AES256') {
+            metadataVerification.mismatchedKeys.push({
+              key: metaKey,
+              filename: metaEntry.filename || null,
+              reason: 'encryption_mismatch',
+              expectedEncryption: 'AES256',
+              actualEncryption: encryption,
+            })
+          }
+
+          const actualSha256 = await computeStreamSha256(metaObjRes.Body)
+          const expectedSha256 = metaEntry.sha256 || null
+          if (!expectedSha256) {
+            metadataVerification.mismatchedKeys.push({
+              key: metaKey,
+              filename: metaEntry.filename || null,
+              reason: 'missing_manifest_sha256',
+              actualSha256,
+            })
+          } else if (actualSha256 !== expectedSha256) {
+            metadataVerification.mismatchedKeys.push({
+              key: metaKey,
+              filename: metaEntry.filename || null,
+              reason: 'sha256_mismatch',
+              expectedSha256,
+              actualSha256,
+            })
+          }
+        } catch (metaErr) {
+          const code = metaErr?.name || metaErr?.Code || ''
+          const httpStatus = metaErr?.$metadata?.httpStatusCode
+          if (code === 'NoSuchKey' || code === 'NotFound' || httpStatus === 404) {
+            metadataVerification.missingKeys.push({
+              key: metaKey,
+              filename: metaEntry.filename || null,
+              reason: 'Metadata object missing from S3',
+            })
+          } else {
+            throw mapAwsError(metaErr, `Failed to verify S3 metadata object "${metaKey}".`)
+          }
+        }
+      }
+
+      metadataVerification.verified =
+        metadataVerification.missingKeys.length === 0 &&
+        metadataVerification.mismatchedKeys.length === 0
+    }
+
     const verified =
       missingKeys.length === 0 &&
       mismatchedKeys.length === 0 &&
       errors.length === 0 &&
-      manifestSha256Match
+      manifestSha256Match &&
+      metadataVerification.verified
 
     return {
       backupId: safeBackupId,
@@ -678,6 +824,7 @@ export const s3BackupService = {
       checkedFiles,
       missingKeys,
       mismatchedKeys,
+      metadataVerification,
       errors,
       manifest: {
         key: manifestKey,
@@ -756,6 +903,20 @@ export const s3BackupService = {
         err.statusCode = 422
         err.code = 'MANIFEST_PATH_VIOLATION'
         throw err
+      }
+    }
+
+    if (Array.isArray(manifest?.metadata?.files)) {
+      const metadataPrefix = `${prefix}metadata/`
+      for (const metaEntry of manifest.metadata.files) {
+        if (!isValidBackupObjectKey(metaEntry?.key, metadataPrefix)) {
+          const err = new Error(
+            `Backup manifest contains invalid or out-of-scope metadata key "${String(metaEntry?.key || '')}".`
+          )
+          err.statusCode = 422
+          err.code = 'MANIFEST_PATH_VIOLATION'
+          throw err
+        }
       }
     }
 
