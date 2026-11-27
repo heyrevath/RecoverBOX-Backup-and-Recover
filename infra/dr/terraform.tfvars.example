@@ -1,0 +1,17 @@
+# Copy to terraform.tfvars (ignored by Git) and fill in your current /32 IP and key pair name.
+# Example: operator_cidr = "$(curl -s https://checkip.amazonaws.com)/32"
+
+operator_cidr = "203.0.113.10/32"
+key_name      = "recoverbox-key"
+
+aws_region            = "ap-south-1"
+aws_profile           = "recoverbox-sdk"
+vpc_id                = "vpc-0ec33347ff11f4dd9"
+subnet_id             = "subnet-0ce3c45b83e359eb3"
+ami_id                = "ami-032eca770b5d15e72"
+instance_profile_name = "recoverbox-ec2-role"
+instance_type         = "t3.micro"
+root_volume_gb        = 8
+app_data_volume_gb    = 5
+name_prefix           = "recoverbox-dr-test"
+project_tag           = "RecoverBOX-DR-Test"

@@ -34,7 +34,7 @@ This runbook documents the verified end-to-end procedure for recovering **Recove
 
 ## 3. AWS Prerequisites, IAM Permissions and Region
 
-1. **Region:** All commands target `ap-south-1`.
+1. **Region & CLI:** All commands target `ap-south-1`. Ensure AWS CLI v2 (`aws`) is available on `PATH` (for example, `/Users/revath/.local/bin/aws` on macOS if `~/.local/bin` is not in `PATH`).
 2. **Operator AWS Profile:** Use a provisioning-capable profile (e.g., `recoverbox-sdk` with `RecoverBOX-DR-Provisioning` inline policy attached to `recoverboxlocaldev` in account `024171230032`) having:
    * `ec2:DescribeImages`, `ec2:DescribeVpcs`, `ec2:DescribeSubnets`, `ec2:DescribeInstances`, `ec2:DescribeVolumes`
    * `ec2:CreateSecurityGroup`, `ec2:AuthorizeSecurityGroupIngress`, `ec2:CreateTags`
@@ -130,13 +130,18 @@ Trigger full-instance DR only when one or more of the following occur:
    ```
 2. **Format as `ext4`, mount at `/srv/app-data`, and persist in `/etc/fstab`** (run on the DR EC2 host via SSH):
    > [!WARNING]
-   > Confirm the target device size is `5G` (e.g., `/dev/nvme1n1`) before running `mkfs.ext4`. Never format the `8G` root volume.
+   > Confirm the target device size is `5G` (e.g., `/dev/nvme1n1`) before running `mkfs.ext4`. Never format the `8G` root volume or any device that already contains a filesystem.
    ```bash
    DEV=$(lsblk -dpno NAME,SIZE | awk '$2=="5G" {print $1; exit}')
+   [ -n "$DEV" ] || { echo "ERROR: 5G EBS device not found"; exit 1; }
+   if sudo blkid "$DEV" >/dev/null 2>&1; then
+     echo "ERROR: Existing filesystem detected on $DEV; aborting mkfs.ext4"
+     exit 1
+   fi
    sudo mkfs.ext4 -F "$DEV"
    sudo mkdir -p /srv/app-data
    UUID=$(sudo blkid -s UUID -o value "$DEV")
-   echo "UUID=$UUID /srv/app-data ext4 defaults,nofail 0 2" | sudo tee -a /etc/fstab >/dev/null
+   grep -q "$UUID" /etc/fstab || echo "UUID=$UUID /srv/app-data ext4 defaults,nofail 0 2" | sudo tee -a /etc/fstab >/dev/null
    sudo mount -a
    sudo umount /srv/app-data && sudo mount -a
    sudo mkdir -p /srv/app-data/{uploads,backups,restored,data}
@@ -172,7 +177,80 @@ Trigger full-instance DR only when one or more of the following occur:
    gunzip -c /tmp/recoverbox-dr-images.tar.gz | docker load
    rm -f /tmp/recoverbox-dr-images.tar.gz
    ```
-3. **Create `/home/ubuntu/recoverbox-dr/docker-compose.dr.yml`** matching production (`backend` internal port `4000`, `frontend` host port `80`, `/srv/app-data/*` bind mounts, healthchecks, `restart: unless-stopped`, `AWS_PROFILE=` unset so IMDSv2 is used), and start:
+3. **Create `/home/ubuntu/recoverbox-dr/docker-compose.dr.yml`** matching the tested DR deployment (internal backend port `4000`, host frontend port `80`, `/srv/app-data/*` bind mounts, healthchecks, `restart: unless-stopped`, and `AWS_PROFILE=` unset so IMDSv2 is used):
+   ```yaml
+   services:
+     backend:
+       image: recoverbox-backend:dr-test
+       container_name: recoverbox-backend
+       expose:
+         - "4000"
+       env_file:
+         - ./backend/.env
+       environment:
+         - PORT=4000
+         - NODE_ENV=production
+         - STORAGE_MODE=local
+         - UPLOAD_DIR=/app/storage/uploads
+         - RECOVERY_DIR=/app/storage/uploads
+         - RECOVERY_STAGING_DIR=/app/storage/restored
+         - BACKUP_DIR=/app/storage/backups
+         - DATA_DIR=/app/data
+         - AWS_REGION=ap-south-1
+         - AWS_S3_BUCKET=recoverbox-backups-s3
+         - AWS_BACKUP_ENABLED=true
+         - AWS_CW_NAMESPACE=RecoverBox
+         - AWS_PROFILE=
+       volumes:
+         - /srv/app-data/uploads:/app/storage/uploads
+         - /srv/app-data/backups:/app/storage/backups
+         - /srv/app-data/restored:/app/storage/restored
+         - /srv/app-data/data:/app/data
+       networks:
+         - recoverbox-net
+       healthcheck:
+         test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+         interval: 30s
+         timeout: 5s
+         retries: 3
+         start_period: 10s
+       mem_limit: 384m
+       logging:
+         driver: "json-file"
+         options:
+           max-size: "10m"
+           max-file: "3"
+       restart: unless-stopped
+
+     frontend:
+       image: recoverbox-frontend:dr-test
+       container_name: recoverbox-frontend
+       ports:
+         - "80:80"
+       depends_on:
+         backend:
+           condition: service_healthy
+       networks:
+         - recoverbox-net
+       healthcheck:
+         test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+         interval: 30s
+         timeout: 5s
+         retries: 3
+         start_period: 5s
+       mem_limit: 128m
+       logging:
+         driver: "json-file"
+         options:
+           max-size: "10m"
+           max-file: "3"
+       restart: unless-stopped
+
+   networks:
+     recoverbox-net:
+       driver: bridge
+   ```
+   Start the DR stack:
    ```bash
    cd /home/ubuntu/recoverbox-dr
    docker compose -f docker-compose.dr.yml up -d
@@ -207,6 +285,11 @@ API_AUTH_TOKEN=<GENERATED_VIA_openssl_rand_-hex_32>
 > [!IMPORTANT]
 > Do not install or enable `recoverbox-daily-backup.timer` on a temporary DR instance, to avoid duplicate scheduled S3 backups colliding with production.
 
+All protected `/api/*` endpoints require `Authorization: Bearer $DR_TOKEN` (only `/api/health` is public). Load `API_AUTH_TOKEN` into `$DR_TOKEN` on the DR host without printing it:
+```bash
+DR_TOKEN=$(grep '^API_AUTH_TOKEN=' /home/ubuntu/recoverbox-dr/backend/.env | cut -d= -f2-)
+```
+
 ---
 
 ## 9. S3 Backup Discovery and Selection
@@ -229,7 +312,15 @@ API_AUTH_TOKEN=<GENERATED_VIA_openssl_rand_-hex_32>
 
 ## 10. Document and Metadata Restoration Through the RecoverBOX API
 
-1. **Confirm pre-restore fresh state:** `GET /api/files`, `GET /api/backups`, `GET /api/recovery/history`, and `GET /api/logs` must all return `0` items, and `/srv/app-data/uploads` must be empty.
+1. **Confirm pre-restore fresh state** (all protected `/api/*` endpoints require `Authorization: Bearer $DR_TOKEN`):
+   ```bash
+   curl -sS -H "Authorization: Bearer $DR_TOKEN" http://127.0.0.1/api/files
+   curl -sS -H "Authorization: Bearer $DR_TOKEN" http://127.0.0.1/api/backups
+   curl -sS -H "Authorization: Bearer $DR_TOKEN" http://127.0.0.1/api/recovery/history
+   curl -sS -H "Authorization: Bearer $DR_TOKEN" http://127.0.0.1/api/logs
+   ls -la /srv/app-data/uploads
+   ```
+   All four endpoints must return `0` items, and `/srv/app-data/uploads` must be empty.
 2. **Initiate primary recovery** (`destinationMode: "primary"`, `allowUnverified: true` since `backups.json` is empty on a fresh host; `executeRestore` still verifies manifest and every object's `AES256`, size, and `SHA-256`):
    ```bash
    curl -sS -X POST http://127.0.0.1/api/recovery/bkp-15e4a838/restore \
@@ -298,7 +389,7 @@ curl -sS -H "Authorization: Bearer $DR_TOKEN" http://127.0.0.1/api/monitoring/ov
 | `aws: Your session has expired` | Local `aws login` session timed out | Reauthenticate locally via `aws login` before running EC2 provisioning commands. |
 | `UnauthorizedOperation` on `ec2:*` / `iam:PassRole` | Provisioning policy missing on operator role | Attach/verify `RecoverBOX-DR-Provisioning` policy on the operator role (`recoverboxlocaldev`). |
 | IMDSv2 / S3 credentials error inside container | `HttpPutResponseHopLimit` set to `1` instead of `2`, or `AWS_PROFILE` set in `.env` | Ensure EC2 metadata options use `HttpPutResponseHopLimit=2` and `.env` leaves `AWS_PROFILE` empty. |
-| SSH/HTTP connection timed out | Operator public IP changed | Update only the temporary DR security group (`sg-0424dfab681137494`) ingress rule to the new `/32` IP. |
+| SSH/HTTP connection timed out | Operator public IP changed | Update only the temporary DR security group (`$SG_ID`; e.g., `sg-0424dfab681137494` in the completed drill) ingress rule to the new `/32` IP. |
 
 ---
 
@@ -314,21 +405,28 @@ curl -sS -H "Authorization: Bearer $DR_TOKEN" http://127.0.0.1/api/monitoring/ov
 ## 16. Temporary DR Infrastructure Cleanup Procedure
 
 > [!CAUTION]
-> Double-check all resource IDs and `Project=RecoverBOX-DR-Test` / `Temporary=true` tags before terminating or deleting anything. **Never** target `i-0d699a74e9c8c9c0d` or `vol-0012020c3b6391099`.
+> Double-check all resource IDs and `Project=RecoverBOX-DR-Test` / `Temporary=true` tags before terminating or deleting anything. **Never** target production EC2 (`i-0d699a74e9c8c9c0d`) or production EBS (`vol-0012020c3b6391099`).
+>
+> For future drills, use the `$INSTANCE_ID`, `$VOL_ID`, and `$SG_ID` variables captured in Sections 5 and 6. (Completed drill reference IDs: EC2 `i-016719bf2c61951b9`, EBS `vol-04a706a44cbc4f08d`, SG `sg-0424dfab681137494`.)
 
-1. **Terminate temporary DR EC2 (`i-016719bf2c61951b9`):**
+1. **Verify target tags before deletion:**
    ```bash
-   aws ec2 terminate-instances --profile recoverbox-sdk --region ap-south-1 --instance-ids i-016719bf2c61951b9
-   aws ec2 wait instance-terminated --profile recoverbox-sdk --region ap-south-1 --instance-ids i-016719bf2c61951b9
+   [ "$INSTANCE_ID" != "i-0d699a74e9c8c9c0d" ] || { echo "ABORT: production EC2 ID"; exit 1; }
+   [ "$VOL_ID" != "vol-0012020c3b6391099" ] || { echo "ABORT: production EBS ID"; exit 1; }
    ```
-2. **Delete temporary 5 GB app-data EBS (`vol-04a706a44cbc4f08d`):**
+2. **Terminate temporary DR EC2 (`$INSTANCE_ID`):**
    ```bash
-   aws ec2 wait volume-available --profile recoverbox-sdk --region ap-south-1 --volume-ids vol-04a706a44cbc4f08d
-   aws ec2 delete-volume --profile recoverbox-sdk --region ap-south-1 --volume-id vol-04a706a44cbc4f08d
+   aws ec2 terminate-instances --profile recoverbox-sdk --region ap-south-1 --instance-ids "$INSTANCE_ID"
+   aws ec2 wait instance-terminated --profile recoverbox-sdk --region ap-south-1 --instance-ids "$INSTANCE_ID"
    ```
-3. **Delete temporary security group (`sg-0424dfab681137494`):**
+3. **Delete temporary 5 GB app-data EBS (`$VOL_ID`):**
    ```bash
-   aws ec2 delete-security-group --profile recoverbox-sdk --region ap-south-1 --group-id sg-0424dfab681137494
+   aws ec2 wait volume-available --profile recoverbox-sdk --region ap-south-1 --volume-ids "$VOL_ID"
+   aws ec2 delete-volume --profile recoverbox-sdk --region ap-south-1 --volume-id "$VOL_ID"
+   ```
+4. **Delete temporary security group (`$SG_ID`):**
+   ```bash
+   aws ec2 delete-security-group --profile recoverbox-sdk --region ap-south-1 --group-id "$SG_ID"
    ```
    **Expected result:** All temporary DR resources (`RecoverBOX-DR-Test`) are removed and ongoing DR charges stop.
 

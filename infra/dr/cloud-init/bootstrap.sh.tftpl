@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Identify the root block device so it can never be selected as the app-data disk
+ROOT_SRC=$(findmnt -n -o SOURCE /)
+ROOT_PKNAME=$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | head -n1 || true)
+if [ -n "$ROOT_PKNAME" ]; then
+  ROOT_DISK="/dev/$ROOT_PKNAME"
+else
+  ROOT_DISK="$ROOT_SRC"
+fi
+
+# Wait up to 300s (150 * 2s) for a single unmounted disk matching the separate app-data size (${app_data_size_gb}G)
+TARGET_SIZE="${app_data_size_gb}G"
+DEV=""
+for _ in $(seq 1 150); do
+  mapfile -t CANDIDATES < <(
+    lsblk -dpno NAME,SIZE,TYPE,MOUNTPOINT | awk -v sz="$TARGET_SIZE" -v root="$ROOT_DISK" '
+      $1 != root && $2 == sz && $3 == "disk" && $4 == "" { print $1 }
+    '
+  )
+  if [ "$${#CANDIDATES[@]}" -eq 1 ]; then
+    DEV="$${CANDIDATES[0]}"
+    break
+  elif [ "$${#CANDIDATES[@]}" -gt 1 ]; then
+    echo "ERROR: Ambiguous app-data EBS candidates ($${CANDIDATES[*]}); refusing to format." >&2
+    lsblk -dpno NAME,SIZE,TYPE,MOUNTPOINT >&2
+    exit 1
+  fi
+  sleep 2
+done
+
+if [ -z "$DEV" ]; then
+  echo "ERROR: Expected $TARGET_SIZE non-root unmounted EBS disk did not appear within 300s timeout (root_disk=$ROOT_DISK, expected_size=$TARGET_SIZE)." >&2
+  echo "Detected block devices:" >&2
+  lsblk -dpno NAME,SIZE,TYPE,MOUNTPOINT >&2
+  exit 1
+fi
+
+# Never format a volume that already contains a filesystem
+if ! blkid "$DEV" >/dev/null 2>&1; then
+  mkfs.ext4 -F "$DEV"
+fi
+
+mkdir -p /srv/app-data
+UUID=$(blkid -s UUID -o value "$DEV")
+if ! grep -q "$UUID" /etc/fstab; then
+  echo "UUID=$UUID /srv/app-data ext4 defaults,nofail 0 2" >> /etc/fstab
+fi
+
+mount -a
+mkdir -p /srv/app-data/uploads /srv/app-data/backups /srv/app-data/restored /srv/app-data/data
+chown -R ubuntu:ubuntu /srv/app-data
+
+# Install Docker Engine and Docker Compose plugin idempotently
+if ! command -v docker >/dev/null 2>&1; then
+  apt-get update -qq
+  apt-get install -y -qq ca-certificates curl
+  install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  chmod a+r /etc/apt/keyrings/docker.asc
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo "$VERSION_CODENAME") stable" > /etc/apt/sources.list.d/docker.list
+  apt-get update -qq
+  apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+fi
+
+usermod -aG docker ubuntu
+systemctl enable --now docker

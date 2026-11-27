@@ -45,6 +45,8 @@ credentials.json
 *.tfstate.*
 *.tfvars
 !*.tfvars.example
+*.tfplan
+tfplan
 
 # OS & editor files
 .DS_Store
