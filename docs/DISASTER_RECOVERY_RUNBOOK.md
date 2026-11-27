@@ -435,17 +435,34 @@ curl -sS -H "Authorization: Bearer $DR_TOKEN" http://127.0.0.1/api/monitoring/ov
 ## 17. Automation with Terraform, GitHub Actions and GHCR
 
 > [!NOTE]
-> Terraform DR provisioning (`infra/dr/`), GitHub Actions GHCR publishing (`.github/workflows/publish-dr-images.yml`), parameterized `docker-compose.dr.yml`, and `scripts/deploy-dr.sh` are implemented in the repository. Until GHCR images are published and the automated flow is validated end-to-end, use the manual `linux/amd64` build/transfer flow in Section 7.
+> Terraform DR provisioning (`infra/dr/`), GitHub Actions GHCR publishing (`.github/workflows/publish-dr-images.yml`), parameterized `docker-compose.dr.yml`, and `scripts/deploy-dr.sh` are implemented in the repository.
 >
-> **Current Validation Limitations:**
-> 1. `.github/workflows/publish-dr-images.yml` has been created, but the GHCR publishing workflow has **not** run yet.
-> 2. `scripts/deploy-dr.sh` has passed static checks (`bash -n`), but has **not** been tested against a live DR EC2 instance.
-> 3. The corrected 300-second EBS detection wait in `infra/dr/cloud-init/bootstrap.sh.tftpl` has **not** been validated on a fresh Terraform-created EC2 instance.
-> 4. The second Terraform-managed DR instance (`i-079390a922985497a`) required manual bootstrap repair after the earlier 90-second EBS detection timeout.
+> **Validation Status:**
+> 1. `.github/workflows/publish-dr-images.yml` succeeded for commit `b15fd23`, publishing `linux/amd64` images tagged `sha-b15fd23` and `main` to GHCR.
+> 2. `scripts/deploy-dr.sh` has been validated in `DR_DEPLOY_MODE=bootstrap-test` against isolated bootstrap-test infrastructure.
+> 3. For production-style DR deployments, prefer explicit immutable image tags (`IMAGE_TAG=sha-<commit>`) rather than mutable `main`.
 
 1. **Terraform (`infra/dr/`):**
    * References existing VPC/subnet/IAM profile via `data` sources, provisions the dedicated `/32` SG, `t3.micro` EC2 (IMDSv2, hop limit `2`), and `5 GB` `gp3` EBS volume, and runs `cloud-init/bootstrap.sh.tftpl` to format/mount `/srv/app-data` and install Docker.
 2. **GitHub Actions + GHCR (`.github/workflows/publish-dr-images.yml`):**
    * Runs backend tests (`node --test backend/tests/*.test.js`) and frontend build (`npm run build`), then pushes versioned `linux/amd64` images (`sha-<short_sha>`, `main`, and optional custom `image_tag`) to `ghcr.io/heyrevath/recoverbox-backend` and `ghcr.io/heyrevath/recoverbox-frontend` using `GITHUB_TOKEN` (`packages: write`).
 3. **Automated DR Deployment (`scripts/deploy-dr.sh`):**
-   * Resolves `instance_id` from `terraform -chdir=infra/dr output -raw instance_id`, queries AWS for the live public IP, verifies `/srv/app-data` mount/writability, optionally performs ephemeral `docker login`/`logout` if `GHCR_READ_TOKEN` is set for private packages, preserves any existing `.env` (or generates a fresh `API_AUTH_TOKEN`), runs `docker compose -f docker-compose.dr.yml pull && up -d`, and verifies `/`, `/api/health`, EBS, S3, auth enforcement (`401`), and `/api/monitoring/*`.
+   * Resolves `instance_id` from `terraform -chdir=infra/dr output -raw instance_id`, refuses to target protected instances (`i-0d699a74e9c8c9c0d`, `i-016719bf2c61951b9`, and `i-079390a922985497a` in `bootstrap-test` mode), verifies `/srv/app-data` mount/writability, tags running containers as `:rollback-previous`, preserves any existing `.env` (or generates a fresh `API_AUTH_TOKEN`), runs `docker compose -f docker-compose.dr.yml pull && up -d`, and fails non-zero if health checks or smoke tests fail:
+     ```bash
+     IMAGE_TAG=sha-<commit> ./scripts/deploy-dr.sh
+     ```
+4. **Manual Deployment & Rollback Procedure:**
+   * **Manual deployment** of an explicit GHCR tag on the target host (preserving `backend/.env` and `/srv/app-data`):
+     ```bash
+     cd /home/ubuntu/recoverbox-dr
+     RECOVERBOX_BACKEND_IMAGE=ghcr.io/heyrevath/recoverbox-backend:sha-<commit> \
+     RECOVERBOX_FRONTEND_IMAGE=ghcr.io/heyrevath/recoverbox-frontend:sha-<commit> \
+       docker compose -f docker-compose.dr.yml up -d
+     ```
+   * **Rollback** to a prior `sha-<previous>` tag or the locally preserved `:rollback-previous` tag without modifying `backend/.env`, EBS mounts, or S3 backups:
+     ```bash
+     cd /home/ubuntu/recoverbox-dr
+     RECOVERBOX_BACKEND_IMAGE=recoverbox-backend:rollback-previous \
+     RECOVERBOX_FRONTEND_IMAGE=recoverbox-frontend:rollback-previous \
+       docker compose -f docker-compose.dr.yml up -d --no-deps backend frontend
+     ```

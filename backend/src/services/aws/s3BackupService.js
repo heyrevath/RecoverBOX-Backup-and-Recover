@@ -16,6 +16,29 @@ import { config } from '../../config/env.js'
 import { localStorageService } from '../localStorageService.js'
 import { metadataStore } from '../metadataStore.js'
 
+function createBackupAbortedError(message = 'Backup operation was cancelled.') {
+  const err = new Error(message)
+  err.name = 'AbortError'
+  err.code = 'BACKUP_CANCELLED'
+  err.statusCode = 499
+  return err
+}
+
+function isAbortError(err) {
+  return Boolean(
+    err &&
+      (err.name === 'AbortError' ||
+        err.code === 'BACKUP_CANCELLED' ||
+        err.code === 'ABORT_ERR')
+  )
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    throw createBackupAbortedError()
+  }
+}
+
 function mapAwsError(err, fallbackMessage = 'AWS S3 operation failed.') {
   const name = err?.name || ''
   const code = err?.Code || err?.code || ''
@@ -169,8 +192,11 @@ export const s3BackupService = {
     }
   },
 
-  async uploadFilesToS3(backupId, fileRecords, metadata = {}, onProgress = null) {
+  async uploadFilesToS3(backupId, fileRecords, metadata = {}, onProgress = null, options = {}) {
     this.ensureConfigured()
+
+    const abortSignal = options?.abortSignal || metadata?.abortSignal || null
+    throwIfAborted(abortSignal)
 
     const safeBackupId = sanitizeBackupId(backupId)
     const s3 = getS3Client()
@@ -192,10 +218,12 @@ export const s3BackupService = {
       }
 
       if (file.s3Key) {
+        throwIfAborted(abortSignal)
         const sourceBucket = file.s3Bucket || config.aws.s3Bucket
         try {
           const head = await s3.send(
-            new HeadObjectCommand({ Bucket: sourceBucket, Key: file.s3Key })
+            new HeadObjectCommand({ Bucket: sourceBucket, Key: file.s3Key }),
+            abortSignal ? { abortSignal } : undefined
           )
           backupTargets.push({
             kind: 's3',
@@ -219,6 +247,7 @@ export const s3BackupService = {
 
     try {
       for (let i = 0; i < backupTargets.length; i += 1) {
+        throwIfAborted(abortSignal)
         const target = backupTargets[i]
         const { file } = target
         const key = buildUniqueObjectKey(safeBackupId, file)
@@ -227,6 +256,7 @@ export const s3BackupService = {
 
         if (target.kind === 'local') {
           const sha256 = await computeFileSha256(target.localPath)
+          throwIfAborted(abortSignal)
           const upload = new Upload({
             client: s3,
             params: {
@@ -247,7 +277,17 @@ export const s3BackupService = {
             leavePartsOnError: false,
           })
 
-          await upload.done()
+          const onAbort = () => {
+            upload.abort().catch(() => {})
+          }
+          abortSignal?.addEventListener('abort', onAbort, { once: true })
+          try {
+            throwIfAborted(abortSignal)
+            await upload.done()
+          } finally {
+            abortSignal?.removeEventListener('abort', onAbort)
+          }
+          throwIfAborted(abortSignal)
           uploadedKeys.push(key)
           entrySize = Number(file.size) || fs.statSync(target.localPath).size || 0
           entrySha256 = sha256
@@ -255,11 +295,13 @@ export const s3BackupService = {
           let sourceSha256 = target.sourceSha256
           if (!sourceSha256) {
             const srcObj = await s3.send(
-              new GetObjectCommand({ Bucket: target.sourceBucket, Key: target.sourceKey })
+              new GetObjectCommand({ Bucket: target.sourceBucket, Key: target.sourceKey }),
+              abortSignal ? { abortSignal } : undefined
             )
             sourceSha256 = await computeStreamSha256(srcObj.Body)
           }
 
+          throwIfAborted(abortSignal)
           const copyMetadata = {
             'backup-id': String(safeBackupId),
             'file-id': String(file.id),
@@ -272,7 +314,9 @@ export const s3BackupService = {
             sourceKey: target.sourceKey,
             destinationKey: key,
             metadata: copyMetadata,
+            abortSignal,
           })
+          throwIfAborted(abortSignal)
           uploadedKeys.push(key)
           entrySize = target.sourceSize
           entrySha256 = sourceSha256
@@ -308,6 +352,7 @@ export const s3BackupService = {
       let metadataTotalBytes = 0
 
       for (const metaFile of metadataSnapshot.files || []) {
+        throwIfAborted(abortSignal)
         const safeFilename = path.basename(metaFile.filename)
         const metaKey = `${metadataPrefix}${safeFilename}`
         const bodyBuf = Buffer.isBuffer(metaFile.content)
@@ -330,7 +375,8 @@ export const s3BackupService = {
               'checksum-algorithm': 'SHA-256',
               'snapshot-timestamp': String(metaFile.snapshotTimestamp || metadataSnapshot.snapshotTimestamp),
             },
-          })
+          }),
+          abortSignal ? { abortSignal } : undefined
         )
         uploadedKeys.push(metaKey)
         metadataTotalBytes += bodyBuf.length
@@ -373,6 +419,7 @@ export const s3BackupService = {
       const manifestBody = JSON.stringify(manifest, null, 2)
       const manifestSha256 = crypto.createHash('sha256').update(manifestBody, 'utf8').digest('hex')
 
+      throwIfAborted(abortSignal)
       await s3.send(
         new PutObjectCommand({
           Bucket: config.aws.s3Bucket,
@@ -385,9 +432,11 @@ export const s3BackupService = {
             sha256: manifestSha256,
             'checksum-algorithm': 'SHA-256',
           },
-        })
+        }),
+        abortSignal ? { abortSignal } : undefined
       )
       uploadedKeys.push(manifestKey)
+      throwIfAborted(abortSignal)
 
       if (typeof onProgress === 'function') {
         await onProgress({ progress: 100, uploadedCount: uploadedEntries.length, totalCount: backupTargets.length })
@@ -404,6 +453,9 @@ export const s3BackupService = {
       }
     } catch (err) {
       await cleanupUploadedKeys(s3, config.aws.s3Bucket, prefix, uploadedKeys)
+      if (abortSignal?.aborted || isAbortError(err)) {
+        throw createBackupAbortedError()
+      }
       throw mapAwsError(err, 'Failed to upload backup files to Amazon S3.')
     }
   },

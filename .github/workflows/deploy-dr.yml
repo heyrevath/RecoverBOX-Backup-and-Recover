@@ -1,0 +1,86 @@
+name: Deploy DR Release (Manual Approval)
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Immutable GHCR image tag to deploy (e.g. sha-b15fd23)"
+        required: true
+        type: string
+      target_environment:
+        description: "Target DR environment (restricted to isolated bootstrap-test)"
+        required: true
+        default: "bootstrap-test"
+        type: choice
+        options:
+          - bootstrap-test
+      allow_mutable_tag:
+        description: "Allow mutable tag such as main (not recommended)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to ${{ inputs.target_environment }}
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target_environment }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate immutable tag requirement
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          ALLOW_MUTABLE: ${{ inputs.allow_mutable_tag }}
+        run: |
+          if [ "$IMAGE_TAG" = "main" ] && [ "$ALLOW_MUTABLE" != "true" ]; then
+            echo "ERROR: Refusing mutable 'main' tag. Provide an immutable tag (e.g. sha-<commit>) or set allow_mutable_tag=true." >&2
+            exit 1
+          fi
+          if [[ ! "$IMAGE_TAG" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+            echo "ERROR: Invalid image_tag '$IMAGE_TAG'." >&2
+            exit 1
+          fi
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Write ephemeral SSH key
+        id: ssh_key
+        env:
+          DR_SSH_PRIVATE_KEY: ${{ secrets.DR_SSH_PRIVATE_KEY }}
+        run: |
+          if [ -z "$DR_SSH_PRIVATE_KEY" ]; then
+            echo "ERROR: DR_SSH_PRIVATE_KEY secret is not configured." >&2
+            exit 1
+          fi
+          KEY_PATH="${RUNNER_TEMP}/recoverbox-dr-key.pem"
+          printf '%s\n' "$DR_SSH_PRIVATE_KEY" > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+          echo "key_path=${KEY_PATH}" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy and verify release (with automatic rollback on failure)
+        env:
+          DR_DEPLOY_MODE: bootstrap-test
+          IMAGE_TAG: ${{ inputs.image_tag }}
+          EXPECTED_BOOTSTRAP_INSTANCE_ID: ${{ vars.BOOTSTRAP_INSTANCE_ID }}
+          AWS_PROFILE: ""
+          AWS_REGION: ap-south-1
+          SSH_KEY: ${{ steps.ssh_key.outputs.key_path }}
+          GHCR_READ_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          chmod +x scripts/deploy-dr.sh
+          ./scripts/deploy-dr.sh
+
+      - name: Clean up ephemeral SSH key
+        if: always()
+        run: |
+          rm -f "${{ runner.temp }}/recoverbox-dr-key.pem"

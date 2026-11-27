@@ -92,6 +92,7 @@ jobs:
           echo "frontend_tags=${FRONTEND_TAGS}" >> "$GITHUB_OUTPUT"
 
       - name: Build and push backend image (linux/amd64)
+        id: build_backend
         uses: docker/build-push-action@v6
         with:
           context: ./backend
@@ -103,6 +104,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=backend
 
       - name: Build and push frontend image (linux/amd64)
+        id: build_frontend
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -114,3 +116,11 @@ jobs:
           tags: ${{ steps.tags.outputs.frontend_tags }}
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
+
+      - name: Record published image digests
+        run: |
+          {
+            echo "### Published GHCR Images"
+            echo "- Backend: \`ghcr.io/heyrevath/recoverbox-backend:sha-${{ steps.tags.outputs.short_sha }}\` (\`${{ steps.build_backend.outputs.digest }}\`)"
+            echo "- Frontend: \`ghcr.io/heyrevath/recoverbox-frontend:sha-${{ steps.tags.outputs.short_sha }}\` (\`${{ steps.build_frontend.outputs.digest }}\`)"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -10,6 +10,7 @@ import { activityLogService } from '../services/activityLogService.js'
 
 const DEFAULT_STALE_BACKUP_MS = Number(process.env.BACKUP_STALE_TIMEOUT_MS) || 30 * 60 * 1000
 const defaultActiveBackupIds = new Set()
+const defaultActiveBackupControllers = new Map()
 
 export function createBackupRouter({
   metadataStore: store = metadataStore,
@@ -17,9 +18,13 @@ export function createBackupRouter({
   s3BackupService: s3Service = s3BackupService,
   activityLogService: logService = activityLogService,
   activeBackupIds = defaultActiveBackupIds,
+  activeBackupControllers = defaultActiveBackupControllers,
+  cancellationEnabled = () => config.aws.backupCancellationEnabled,
   staleAfterMs = DEFAULT_STALE_BACKUP_MS,
 } = {}) {
   const router = Router()
+  const isCancellationEnabled = () =>
+    typeof cancellationEnabled === 'function' ? Boolean(cancellationEnabled()) : Boolean(cancellationEnabled)
 
   const VALID_TYPES = new Set(['snapshot', 'full', 'incremental'])
 
@@ -154,7 +159,15 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
       }
 
       const initialRecord = slot.backup
+      const controller = new AbortController()
+      const operationEntry = {
+        controller,
+        cancelled: false,
+        finalizing: false,
+        promise: null,
+      }
       activeBackupIds.add(backupId)
+      activeBackupControllers.set(backupId, operationEntry)
 
       await logService.recordActivity({
         type: 'backup',
@@ -166,65 +179,104 @@ router.post('/trigger', mutationLimiter, authorize(['admin']), async (req, res, 
       })
 
       // Run multipart S3 upload asynchronously while updating persistent status/progress
-      setImmediate(async () => {
-        try {
-          const s3Result = await s3Service.uploadFilesToS3(
-            backupId,
-            files,
-            {
-              name: backupName,
-              source,
-              type,
-              retentionDays: parsedRetention,
-              createdAt,
-            },
-            async ({ progress }) => {
+      operationEntry.promise = new Promise((resolve) => {
+        setImmediate(async () => {
+          try {
+            const s3Result = await s3Service.uploadFilesToS3(
+              backupId,
+              files,
+              {
+                name: backupName,
+                source,
+                type,
+                retentionDays: parsedRetention,
+                createdAt,
+              },
+              async ({ progress }) => {
+                if (operationEntry.cancelled || controller.signal.aborted) return
+                await store.updateBackup(backupId, {
+                  progress,
+                  lastProgressAt: new Date().toISOString(),
+                })
+              },
+              { abortSignal: controller.signal }
+            )
+
+            if (operationEntry.cancelled || controller.signal.aborted) {
+              const cancelErr = new Error('Backup cancelled by administrator.')
+              cancelErr.name = 'AbortError'
+              cancelErr.code = 'BACKUP_CANCELLED'
+              throw cancelErr
+            }
+
+            operationEntry.finalizing = true
+            await store.updateBackup(backupId, {
+              status: 'completed',
+              progress: 100,
+              size: Number((s3Result.totalBytes / (1024 * 1024)).toFixed(2)),
+              sizeBytes: s3Result.totalBytes,
+              fileCount: s3Result.fileCount,
+              s3Bucket: s3Result.bucket,
+              s3Prefix: s3Result.prefix,
+              manifestKey: s3Result.manifestKey,
+              completedAt: new Date().toISOString(),
+              lastProgressAt: new Date().toISOString(),
+            })
+
+            await logService.recordActivity({
+              type: 'backup',
+              level: 'info',
+              action: 'backup_completed',
+              message: `Completed ${isScheduled ? 'scheduled ' : ''}S3 backup "${backupName}" (${s3Result.fileCount} file(s), ${s3Result.totalBytes} bytes).`,
+              resource: backupId,
+              user: req.user?.id || 'admin',
+            })
+          } catch (awsErr) {
+            const wasCancelled =
+              operationEntry.cancelled ||
+              controller.signal.aborted ||
+              awsErr?.code === 'BACKUP_CANCELLED' ||
+              awsErr?.name === 'AbortError'
+
+            if (wasCancelled) {
               await store.updateBackup(backupId, {
-                progress,
+                status: 'interrupted',
+                error: 'Backup cancelled by administrator.',
+                completedAt: new Date().toISOString(),
                 lastProgressAt: new Date().toISOString(),
               })
+
+              await logService.recordActivity({
+                type: 'backup',
+                level: 'warn',
+                action: 'backup_interrupted',
+                message: `Cancelled S3 backup "${backupName}" before completion.`,
+                resource: backupId,
+                user: req.user?.id || 'admin',
+              })
+            } else {
+              await store.updateBackup(backupId, {
+                status: 'failed',
+                error: awsErr.message,
+                completedAt: new Date().toISOString(),
+                lastProgressAt: new Date().toISOString(),
+              })
+
+              await logService.recordActivity({
+                type: 'backup',
+                level: 'high',
+                action: 'backup_failed',
+                message: `S3 backup "${backupName}" failed: ${awsErr.message}`,
+                resource: backupId,
+                user: req.user?.id || 'admin',
+              })
             }
-          )
-
-          await store.updateBackup(backupId, {
-            status: 'completed',
-            progress: 100,
-            size: Number((s3Result.totalBytes / (1024 * 1024)).toFixed(2)),
-            sizeBytes: s3Result.totalBytes,
-            fileCount: s3Result.fileCount,
-            s3Bucket: s3Result.bucket,
-            s3Prefix: s3Result.prefix,
-            manifestKey: s3Result.manifestKey,
-            completedAt: new Date().toISOString(),
-            lastProgressAt: new Date().toISOString(),
-          })
-
-          await logService.recordActivity({
-            type: 'backup',
-            level: 'info',
-            action: 'backup_completed',
-            message: `Completed ${isScheduled ? 'scheduled ' : ''}S3 backup "${backupName}" (${s3Result.fileCount} file(s), ${s3Result.totalBytes} bytes).`,
-            resource: backupId,
-            user: req.user?.id || 'admin',
-          })
-        } catch (awsErr) {
-          await store.updateBackup(backupId, {
-            status: 'failed',
-            error: awsErr.message,
-            completedAt: new Date().toISOString(),
-          })
-
-          await logService.recordActivity({
-            type: 'backup',
-            level: 'high',
-            action: 'backup_failed',
-            message: `S3 backup "${backupName}" failed: ${awsErr.message}`,
-            resource: backupId,
-            user: req.user?.id || 'admin',
-          })
-        } finally {
-          activeBackupIds.delete(backupId)
-        }
+          } finally {
+            activeBackupIds.delete(backupId)
+            activeBackupControllers.delete(backupId)
+            resolve()
+          }
+        })
       })
 
       return res.status(202).json({
@@ -363,6 +415,71 @@ router.post('/:id/verify', mutationLimiter, authorize(['admin']), async (req, re
     res.json({
       verification,
       backup: updatedBackup || existing,
+    })
+  } catch (err) {
+    next(err)
+  }
+})
+
+// POST /api/backups/:id/cancel — cancel an actively running S3 backup (feature-flagged)
+router.post('/:id/cancel', mutationLimiter, authorize(['admin']), async (req, res, next) => {
+  try {
+    if (!isCancellationEnabled()) {
+      return res.status(403).json({
+        error: 'BACKUP_CANCELLATION_DISABLED',
+        message: 'Backup cancellation is disabled by configuration.',
+      })
+    }
+
+    const backupId = req.params.id
+    const entry = activeBackupControllers.get(backupId)
+
+    if (entry) {
+      if (entry.finalizing) {
+        const current = await store.getBackupById(backupId)
+        return res.status(409).json({
+          error: 'BACKUP_ALREADY_COMPLETING',
+          message: 'Backup is already finalizing completion and cannot be cancelled.',
+          backup: current,
+        })
+      }
+
+      if (!entry.cancelled) {
+        entry.cancelled = true
+        entry.controller.abort()
+      }
+
+      if (entry.promise) {
+        await entry.promise
+      }
+
+      const finalRecord = await store.getBackupById(backupId)
+      return res.status(200).json({
+        message: 'Backup cancelled.',
+        backup: finalRecord,
+      })
+    }
+
+    const existing = await store.getBackupById(backupId)
+    if (!existing) {
+      return res.status(404).json({
+        error: 'Not Found',
+        message: 'Backup record not found.',
+      })
+    }
+
+    if (existing.status === 'completed') {
+      return res.status(409).json({
+        error: 'BACKUP_ALREADY_COMPLETED',
+        message: 'Completed backups cannot be cancelled.',
+        backup: existing,
+      })
+    }
+
+    return res.status(409).json({
+      error: 'BACKUP_NOT_ACTIVE',
+      message: `Backup is not actively running (current status: ${existing.status}).`,
+      backup: existing,
     })
   } catch (err) {
     next(err)

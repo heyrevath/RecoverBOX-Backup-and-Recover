@@ -55,6 +55,7 @@ export const config = {
     s3BackupPrefix: normalizePrefix(process.env.AWS_S3_BACKUP_PREFIX, 'backups/'),
     cwNamespace: (process.env.AWS_CW_NAMESPACE || 'RecoverBox').trim() || 'RecoverBox',
     backupEnabled: process.env.AWS_BACKUP_ENABLED === 'true',
+    backupCancellationEnabled: process.env.BACKUP_CANCELLATION_ENABLED === 'true',
   },
 
   auth: {

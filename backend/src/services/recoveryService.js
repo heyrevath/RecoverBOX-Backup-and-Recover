@@ -15,6 +15,25 @@ import { activityLogService } from './activityLogService.js'
 
 const VALID_CONFLICT_POLICIES = new Set(['skip', 'rename', 'overwrite'])
 const VALID_DESTINATION_MODES = new Set(['staging', 'primary'])
+const activeRecoveryOperations = new Map()
+
+function createRestoreAbortError(message = 'Restore cancelled by administrator.') {
+  const err = new Error(message)
+  err.name = 'AbortError'
+  err.code = 'RESTORE_CANCELLED'
+  err.statusCode = 499
+  return err
+}
+
+function isAbortError(err) {
+  return err?.name === 'AbortError' || err?.code === 'ABORT_ERR' || err?.code === 'RESTORE_CANCELLED'
+}
+
+function throwIfAborted(abortSignal) {
+  if (abortSignal?.aborted) {
+    throw createRestoreAbortError()
+  }
+}
 
 function roundMs(ms) {
   return Math.round(ms * 1000) / 1000
@@ -100,13 +119,13 @@ async function getAvailableDiskBytes(dirPath) {
   return Number(stats.bavail) * Number(stats.bsize)
 }
 
-async function streamS3ObjectToTempFile(s3, bucket, key, tmpPath) {
-  const res = await s3.send(
-    new GetObjectCommand({
-      Bucket: bucket,
-      Key: key,
-    })
-  )
+async function streamS3ObjectToTempFile(s3, bucket, key, tmpPath, { abortSignal } = {}) {
+  throwIfAborted(abortSignal)
+  const cmd = new GetObjectCommand({
+    Bucket: bucket,
+    Key: key,
+  })
+  const res = abortSignal ? await s3.send(cmd, { abortSignal }) : await s3.send(cmd)
 
   if (res.ServerSideEncryption !== 'AES256') {
     if (res.Body && typeof res.Body.destroy === 'function') {
@@ -132,7 +151,11 @@ async function streamS3ObjectToTempFile(s3, bucket, key, tmpPath) {
     },
   })
 
-  await pipeline(res.Body, meter, fsSync.createWriteStream(tmpPath))
+  if (abortSignal) {
+    await pipeline(res.Body, meter, fsSync.createWriteStream(tmpPath), { signal: abortSignal })
+  } else {
+    await pipeline(res.Body, meter, fsSync.createWriteStream(tmpPath))
+  }
 
   return {
     sha256: hash.digest('hex'),
@@ -392,6 +415,21 @@ export const recoveryService = {
       user: initiatedBy,
     })
 
+    const controller = new AbortController()
+    const operationEntry = {
+      recoveryId,
+      controller,
+      finalizing: false,
+      cancelled: false,
+      completionPromise: null,
+    }
+    activeRecoveryOperations.set(recoveryId, operationEntry)
+
+    let resolveCompletion
+    operationEntry.completionPromise = new Promise((resolve) => {
+      resolveCompletion = resolve
+    })
+
     setImmediate(() => {
       this.executeRestore(recoveryId, manifest, {
         targetDir,
@@ -399,18 +437,86 @@ export const recoveryService = {
         conflictPolicy,
         allowUnverified,
         manifestTiming,
-      }).catch((err) => {
-        console.error(`[Recovery ${recoveryId}] Unhandled execution error:`, err)
+        abortSignal: controller.signal,
+        operationEntry,
       })
+        .catch((err) => {
+          console.error(`[Recovery ${recoveryId}] Unhandled execution error:`, err)
+        })
+        .finally(() => {
+          activeRecoveryOperations.delete(recoveryId)
+          resolveCompletion()
+        })
     })
 
     return initialJob
   },
 
+  async cancelRestore(recoveryId, { initiatedBy = 'admin' } = {}) {
+    const operationEntry = activeRecoveryOperations.get(recoveryId)
+    if (!operationEntry) {
+      const existing = await metadataStore.getRecoveryJobById(recoveryId)
+      if (!existing) {
+        const err = new Error(`Recovery job "${recoveryId}" not found.`)
+        err.statusCode = 404
+        err.code = 'RECOVERY_NOT_FOUND'
+        throw err
+      }
+      if (existing.status === 'completed') {
+        const err = new Error(`Recovery job "${recoveryId}" has already completed and cannot be cancelled.`)
+        err.statusCode = 409
+        err.code = 'RECOVERY_ALREADY_COMPLETED'
+        throw err
+      }
+      const err = new Error(`Recovery job "${recoveryId}" is not active (status: ${existing.status}).`)
+      err.statusCode = 409
+      err.code = 'RECOVERY_NOT_ACTIVE'
+      throw err
+    }
+
+    if (operationEntry.finalizing) {
+      const err = new Error(`Recovery job "${recoveryId}" has already entered finalization and cannot be cancelled.`)
+      err.statusCode = 409
+      err.code = 'RECOVERY_FINALIZING'
+      throw err
+    }
+
+    operationEntry.cancelled = true
+    operationEntry.controller.abort(createRestoreAbortError())
+
+    if (operationEntry.completionPromise) {
+      await operationEntry.completionPromise
+    }
+
+    const updatedJob = await metadataStore.getRecoveryJobById(recoveryId)
+    await activityLogService.recordActivity({
+      type: 'recovery',
+      level: 'medium',
+      action: 'recovery_cancel_requested',
+      message: `Administrator requested cancellation for recovery "${recoveryId}".`,
+      resource: recoveryId,
+      user: initiatedBy,
+    })
+
+    return updatedJob
+  },
+
+  getActiveRecoveryIds() {
+    return Array.from(activeRecoveryOperations.keys())
+  },
+
   async executeRestore(
     recoveryId,
     manifest,
-    { targetDir, destinationMode = 'staging', conflictPolicy, allowUnverified, manifestTiming = null }
+    {
+      targetDir,
+      destinationMode = 'staging',
+      conflictPolicy,
+      allowUnverified,
+      manifestTiming = null,
+      abortSignal = null,
+      operationEntry = null,
+    }
   ) {
     const overallStartedAt = new Date().toISOString()
     const overallStartPerf = performance.now()
@@ -448,6 +554,7 @@ export const recoveryService = {
       let writeFailedCount = 0
 
       for (let i = 0; i < entries.length; i += 1) {
+        throwIfAborted(abortSignal)
         const entry = entries[i]
         const conflict = destinationMode === 'primary' ? findConflict(entry, existingFiles) : null
 
@@ -482,7 +589,8 @@ export const recoveryService = {
         }
         try {
           const dlStartPerf = activePhaseStartPerf
-          const { sha256, byteCount } = await streamS3ObjectToTempFile(s3, bucket, entry.key, tmpPath)
+          const { sha256, byteCount } = await streamS3ObjectToTempFile(s3, bucket, entry.key, tmpPath, { abortSignal })
+          throwIfAborted(abortSignal)
           downloadAccumMs += performance.now() - dlStartPerf
           timing.documentDownload.completedAt = new Date().toISOString()
           timing.documentDownload.durationMs = roundMs(downloadAccumMs)
@@ -509,6 +617,7 @@ export const recoveryService = {
             timing.documentWrite.startedAt = new Date().toISOString()
           }
           const wrStartPerf = activePhaseStartPerf
+          throwIfAborted(abortSignal)
           await fs.rename(tmpPath, finalPath)
           movedToFinal = true
 
@@ -623,6 +732,9 @@ export const recoveryService = {
           if (!movedToFinal) {
             await safeUnlink(tmpPath)
           }
+          if (isAbortError(fileErr) || abortSignal?.aborted || operationEntry?.cancelled) {
+            throw isAbortError(fileErr) ? fileErr : createRestoreAbortError()
+          }
           const msg = fileErr?.message || `Failed to restore "${entry.originalName}".`
           failedFiles.push({
             fileId: entry.id || null,
@@ -664,6 +776,8 @@ export const recoveryService = {
           fileCount: timing.documentWrite.fileCount,
         })
       }
+
+      throwIfAborted(abortSignal)
 
       // Post-restoration integrity verification on disk
       activePhase = 'postRestoreVerification'
@@ -757,12 +871,13 @@ export const recoveryService = {
             if (typeof metaFilename !== 'string' || !ALLOWED_METADATA_FILENAMES.has(metaFilename)) {
               throw new Error(`Unexpected metadata filename "${String(metaFilename || '')}".`)
             }
-            const objRes = await s3.send(
-              new GetObjectCommand({
-                Bucket: bucket,
-                Key: metaEntry.key,
-              })
-            )
+            const metaCmd = new GetObjectCommand({
+              Bucket: bucket,
+              Key: metaEntry.key,
+            })
+            const objRes = abortSignal
+              ? await s3.send(metaCmd, { abortSignal })
+              : await s3.send(metaCmd)
             if (objRes.ServerSideEncryption !== 'AES256') {
               throw new Error(
                 `Metadata object "${metaFilename}" is not encrypted with AES256 (found: ${objRes.ServerSideEncryption || 'none'}).`
@@ -793,6 +908,7 @@ export const recoveryService = {
             fileCount: timing.metadataDownload.fileCount,
           })
 
+          throwIfAborted(abortSignal)
           inMetaRestorePhase = true
           activePhase = 'metadataRestore'
           activePhaseStartPerf = performance.now()
@@ -824,6 +940,13 @@ export const recoveryService = {
           errors.push(`Metadata restore skipped: ${metaRestoreErr.message}`)
           metadataRestored = { restored: false, reason: metaRestoreErr.message, restoredFiles: [] }
         }
+      }
+
+      if (abortSignal?.aborted || operationEntry?.cancelled) {
+        throw createRestoreAbortError()
+      }
+      if (operationEntry) {
+        operationEntry.finalizing = true
       }
 
       const overallCompletedAt = new Date().toISOString()
@@ -867,15 +990,17 @@ export const recoveryService = {
         user: 'system',
       })
     } catch (fatalErr) {
+      const wasCancelled =
+        isAbortError(fatalErr) || Boolean(abortSignal?.aborted) || Boolean(operationEntry?.cancelled)
       const fatalNow = new Date().toISOString()
       const activeDurationMs = roundMs(performance.now() - activePhaseStartPerf)
       if (timing[activePhase]) {
         timing[activePhase].completedAt = fatalNow
         timing[activePhase].durationMs = activeDurationMs
-        timing[activePhase].status = 'failed'
+        timing[activePhase].status = wasCancelled ? 'interrupted' : 'failed'
       }
       const overallDurationMs = roundMs(performance.now() - overallStartPerf)
-      const fatalStatus = restoredFiles.length > 0 ? 'partial' : 'failed'
+      const fatalStatus = wasCancelled ? 'interrupted' : restoredFiles.length > 0 ? 'partial' : 'failed'
       timing.overall.completedAt = fatalNow
       timing.overall.durationMs = overallDurationMs
       timing.overall.status = fatalStatus
@@ -884,16 +1009,18 @@ export const recoveryService = {
         typeof timing.manifestValidation?.durationMs === 'number'
           ? roundMs(timing.manifestValidation.durationMs + overallDurationMs)
           : overallDurationMs
-      logRecoveryPhase(recoveryId, activePhase, 'failed', activeDurationMs, {
-        fatal: true,
+      logRecoveryPhase(recoveryId, activePhase, timing[activePhase]?.status || 'failed', activeDurationMs, {
+        fatal: !wasCancelled,
+        cancelled: wasCancelled,
         error: fatalErr?.message || 'Fatal recovery execution error.',
       })
       logRecoveryPhase(recoveryId, 'overall', fatalStatus, overallDurationMs, {
         failedPhase: activePhase,
-        fatal: true,
+        fatal: !wasCancelled,
+        cancelled: wasCancelled,
       })
 
-      errors.push(fatalErr?.message || 'Fatal recovery execution error.')
+      errors.push(wasCancelled ? 'Restore cancelled by administrator.' : fatalErr?.message || 'Fatal recovery execution error.')
       await metadataStore.updateRecoveryJob(recoveryId, {
         status: fatalStatus,
         completedAt: fatalNow,
@@ -907,6 +1034,17 @@ export const recoveryService = {
         timing,
         errors,
       })
+
+      if (wasCancelled) {
+        await activityLogService.recordActivity({
+          type: 'recovery',
+          level: 'medium',
+          action: 'recovery_interrupted',
+          message: `Recovery "${recoveryId}" was cancelled (${restoredFiles.length} file(s) already staged/restored before interruption).`,
+          resource: recoveryId,
+          user: 'system',
+        })
+      }
     }
   },
 }

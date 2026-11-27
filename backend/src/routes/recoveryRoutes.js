@@ -80,4 +80,19 @@ router.post('/:backupId/restore', mutationLimiter, authorize(['admin']), async (
   }
 })
 
+// POST /api/recovery/:recoveryId/cancel — cancel an active S3 restoration
+router.post('/:recoveryId/cancel', mutationLimiter, authorize(['admin']), async (req, res, next) => {
+  try {
+    const job = await recoveryService.cancelRestore(req.params.recoveryId, {
+      initiatedBy: req.user?.id || 'admin',
+    })
+    res.json({
+      message: 'Restore cancelled.',
+      job,
+    })
+  } catch (err) {
+    next(err)
+  }
+})
+
 export default router

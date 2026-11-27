@@ -157,7 +157,7 @@ export const s3StorageService = {
     }
   },
 
-  async copyObject({ sourceBucket, sourceKey, destinationKey, metadata }) {
+  async copyObject({ sourceBucket, sourceKey, destinationKey, metadata, abortSignal }) {
     this.ensureConfigured()
     const s3 = getS3Client()
     const resolvedSourceBucket = sourceBucket || config.aws.s3Bucket
@@ -175,10 +175,14 @@ export const s3StorageService = {
           Key: destinationKey,
           ServerSideEncryption: 'AES256',
           ...(metadata ? { Metadata: metadata, MetadataDirective: 'REPLACE' } : {}),
-        })
+        }),
+        abortSignal ? { abortSignal } : undefined
       )
       return { bucket: config.aws.s3Bucket, key: destinationKey }
     } catch (err) {
+      if (abortSignal?.aborted || err?.name === 'AbortError' || err?.code === 'ABORT_ERR') {
+        throw err
+      }
       throw mapAwsError(err, 'Failed to copy document within Amazon S3.')
     }
   },

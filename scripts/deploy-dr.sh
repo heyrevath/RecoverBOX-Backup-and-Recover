@@ -29,6 +29,10 @@ IMAGE_TAG="${IMAGE_TAG:-main}"
 BACKEND_IMAGE="${RECOVERBOX_BACKEND_IMAGE:-ghcr.io/heyrevath/recoverbox-backend:${IMAGE_TAG}}"
 FRONTEND_IMAGE="${RECOVERBOX_FRONTEND_IMAGE:-ghcr.io/heyrevath/recoverbox-frontend:${IMAGE_TAG}}"
 
+if [ "$IMAGE_TAG" = "main" ] && [ -z "${RECOVERBOX_BACKEND_IMAGE:-}" ] && [ -z "${RECOVERBOX_FRONTEND_IMAGE:-}" ]; then
+  echo "[DR Deploy] WARNING: IMAGE_TAG defaulted to mutable 'main'. Prefer an explicit immutable tag such as IMAGE_TAG=sha-<commit>." >&2
+fi
+
 if [[ ! "$IMAGE_TAG" =~ ^[a-zA-Z0-9._-]+$ ]]; then
   echo "ABORT: Invalid IMAGE_TAG '$IMAGE_TAG'" >&2
   exit 1
@@ -278,12 +282,57 @@ export AWS_REGION="$3"
 export AWS_S3_BUCKET="$4"
 
 cd /home/ubuntu/recoverbox-dr
+
+# Record currently deployed immutable image references and preserve rollback tags
+PREV_BACKEND_REF=$(docker inspect --format '{{index .RepoDigests 0}}' recoverbox-backend 2>/dev/null || docker inspect --format '{{.Config.Image}}' recoverbox-backend 2>/dev/null || true)
+PREV_FRONTEND_REF=$(docker inspect --format '{{index .RepoDigests 0}}' recoverbox-frontend 2>/dev/null || docker inspect --format '{{.Config.Image}}' recoverbox-frontend 2>/dev/null || true)
+PREV_BACKEND_ID=$(docker inspect --format '{{.Image}}' recoverbox-backend 2>/dev/null || true)
+PREV_FRONTEND_ID=$(docker inspect --format '{{.Image}}' recoverbox-frontend 2>/dev/null || true)
+echo "[DR Deploy] Previous backend=${PREV_BACKEND_REF:-none} (${PREV_BACKEND_ID:-none})"
+echo "[DR Deploy] Previous frontend=${PREV_FRONTEND_REF:-none} (${PREV_FRONTEND_ID:-none})"
+
+HAS_ROLLBACK_BACKEND=false
+HAS_ROLLBACK_FRONTEND=false
+if [ -n "$PREV_BACKEND_ID" ] && docker tag "$PREV_BACKEND_ID" "recoverbox-backend:rollback-previous" >/dev/null 2>&1; then
+  HAS_ROLLBACK_BACKEND=true
+fi
+if [ -n "$PREV_FRONTEND_ID" ] && docker tag "$PREV_FRONTEND_ID" "recoverbox-frontend:rollback-previous" >/dev/null 2>&1; then
+  HAS_ROLLBACK_FRONTEND=true
+fi
+
+rollback_release() {
+  echo "[DR Deploy] Deployment or verification failed — initiating automatic rollback..." >&2
+  if [ "$HAS_ROLLBACK_BACKEND" = "true" ] && [ "$HAS_ROLLBACK_FRONTEND" = "true" ]; then
+    RECOVERBOX_BACKEND_IMAGE="recoverbox-backend:rollback-previous" \
+    RECOVERBOX_FRONTEND_IMAGE="recoverbox-frontend:rollback-previous" \
+      docker compose -f docker-compose.dr.yml up -d --no-deps backend frontend || return 1
+    for _ in $(seq 1 30); do
+      RB_B=$(docker inspect --format '{{.State.Health.Status}}' recoverbox-backend 2>/dev/null || echo "starting")
+      RB_F=$(docker inspect --format '{{.State.Health.Status}}' recoverbox-frontend 2>/dev/null || echo "starting")
+      if [ "$RB_B" = "healthy" ] && [ "$RB_F" = "healthy" ]; then
+        echo "[DR Deploy] Rollback succeeded (backend=$RB_B, frontend=$RB_F)." >&2
+        return 0
+      fi
+      sleep 2
+    done
+    echo "[DR Deploy] ERROR: Rollback health check failed." >&2
+    return 1
+  else
+    echo "[DR Deploy] WARN: No previous running images available for automatic rollback." >&2
+    return 1
+  fi
+}
+
 if ! docker compose -f docker-compose.dr.yml pull; then
   echo "ERROR: Failed to pull images ($RECOVERBOX_BACKEND_IMAGE, $RECOVERBOX_FRONTEND_IMAGE)" >&2
   exit 1
 fi
 
-docker compose -f docker-compose.dr.yml up -d
+if ! docker compose -f docker-compose.dr.yml up -d; then
+  echo "ERROR: docker compose up -d failed" >&2
+  rollback_release || true
+  exit 1
+fi
 
 for _ in $(seq 1 30); do
   B_HEALTH=$(docker inspect --format '{{.State.Health.Status}}' recoverbox-backend 2>/dev/null || echo "starting")
@@ -300,11 +349,12 @@ if [ "$B_HEALTH" != "healthy" ] || [ "$F_HEALTH" != "healthy" ]; then
   echo "ERROR: Containers failed health check (backend=$B_HEALTH, frontend=$F_HEALTH)" >&2
   docker compose -f docker-compose.dr.yml ps
   docker logs --tail 30 recoverbox-backend 2>&1 || true
+  rollback_release || true
   exit 1
 fi
 
 # Verify frontend, backend health, EBS, S3, auth, and monitoring without printing secrets
-python3 - <<'PYEOF'
+if ! python3 - <<'PYEOF'
 import json, urllib.request, urllib.error
 from pathlib import Path
 
@@ -349,6 +399,11 @@ print(json.dumps({
     'monitoring_ok': True,
 }))
 PYEOF
+then
+  echo "ERROR: Post-deployment verification failed" >&2
+  rollback_release || true
+  exit 1
+fi
 EOF
 
 echo "[DR Deploy] Completed successfully."
