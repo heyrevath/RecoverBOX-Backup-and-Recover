@@ -64,6 +64,35 @@ jobs:
             exit 1
           fi
 
+      - name: Temporary diagnostic — inspect OIDC JWT claims
+        run: |
+          python3 - <<'PYEOF'
+          import base64, json, os, sys, urllib.request
+
+          req_url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "")
+          req_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
+          if not req_url or not req_token:
+              print("ERROR: ACTIONS_ID_TOKEN_REQUEST_URL or ACTIONS_ID_TOKEN_REQUEST_TOKEN is missing.", file=sys.stderr)
+              sys.exit(1)
+
+          sep = "&" if "?" in req_url else "?"
+          url = f"{req_url}{sep}audience=sts.amazonaws.com"
+          req = urllib.request.Request(url, headers={"Authorization": f"Bearer {req_token}"})
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              jwt_token = json.loads(resp.read().decode()).get("value", "")
+
+          parts = jwt_token.split(".")
+          if len(parts) < 2:
+              print("ERROR: Invalid OIDC JWT format.", file=sys.stderr)
+              sys.exit(1)
+
+          payload_b64 = parts[1] + "=" * (-len(parts[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload_b64).decode("utf-8"))
+          allowed_keys = ("iss", "aud", "sub", "repository", "environment", "ref", "workflow_ref")
+          filtered = {k: claims.get(k) for k in allowed_keys}
+          print(json.dumps(filtered, indent=2))
+          PYEOF
+
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
