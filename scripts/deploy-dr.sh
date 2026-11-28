@@ -51,10 +51,18 @@ if [ "$AWS_REGION" != "ap-south-1" ]; then
   echo "ABORT: AWS_REGION must be ap-south-1 (got '$AWS_REGION')" >&2
   exit 1
 fi
-AWS_PROFILE="${AWS_PROFILE-recoverbox-sdk}"
+if [ -z "${AWS_PROFILE+x}" ]; then
+  if [ "${GITHUB_ACTIONS:-false}" = "true" ] || [ -n "${AWS_SESSION_TOKEN:-}" ]; then
+    AWS_PROFILE=""
+  else
+    AWS_PROFILE="recoverbox-sdk"
+  fi
+fi
 AWS_PROFILE_ARGS=()
 if [ -n "$AWS_PROFILE" ]; then
   AWS_PROFILE_ARGS=(--profile "$AWS_PROFILE")
+else
+  unset AWS_PROFILE
 fi
 AWS_S3_BUCKET="${AWS_S3_BUCKET:-recoverbox-backups-s3}"
 
