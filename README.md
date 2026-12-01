@@ -8,17 +8,17 @@ The project combines a React-based frontend, Node.js backend, Docker containeriz
 
 🚀 Project Overview
 
-RecoverBOX was developed to explore and demonstrate important cloud infrastructure and disaster recovery concepts, including:
+RecoverBOX demonstrates important cloud infrastructure and disaster recovery concepts:
 
-* Cloud-based file storage.
-* Backup creation and management.
-* SHA-256 data integrity verification.
-* File restoration and recovery.
-* AWS infrastructure integration.
-* Application health monitoring.
-* Containerized application deployment.
+* Cloud-based file storage
+* Backup creation and management
+* SHA-256 data integrity verification
+* File restoration and recovery
+* AWS infrastructure integration
+* Application health monitoring
+* Containerized application deployment
 
-Current Status: The AWS-backed implementation has been deployed and tested. An independent local version is currently under development and is not yet considered a completed alternative to the AWS deployment.
+Current Status: The AWS-backed implementation has been deployed and tested. An independent local version is currently under development.
 
 ⸻
 
@@ -33,7 +33,7 @@ Provides an application dashboard for accessing RecoverBOX functionality and vie
 * Upload files through the application.
 * Retrieve and list stored files.
 * Delete stored files.
-* Integrate backend operations with cloud storage.
+* Backend integration with cloud storage.
 
 3. Backup Management
 
@@ -124,8 +124,6 @@ AWS Region: ap-south-1 (Asia Pacific – Mumbai)
 
 🔄 Backup and Recovery Workflow
 
-The main backup and recovery workflow follows these stages:
-
 1. A user uploads a document through the application.
 2. The backend processes the request and stores the document.
 3. Backup operations create backup data.
@@ -160,7 +158,7 @@ RecoverBOX uses Docker to package its frontend and backend services.
 
 The project also uses GitHub Container Registry (GHCR) to store container images.
 
-This supports consistent application deployment without requiring the application to be manually assembled on every deployment environment.
+This supports consistent application deployment across environments.
 
 ⸻
 
@@ -172,7 +170,7 @@ The objective is to make the application demonstrable on a local machine without
 
 The intended local environment uses Docker Compose.
 
-The local version is not yet complete. In particular, local end-to-end backup discovery and restoration workflows still require development and testing.
+The local version is not yet complete. Local end-to-end backup discovery and restoration workflows still require development and testing.
 
 Until those workflows are completed and verified, the AWS-backed deployment remains the validated disaster recovery implementation.
 
@@ -194,9 +192,9 @@ Important: AWS access keys and other sensitive credentials should never be commi
 
 📸 Application Screenshots
 
-The following section contains placeholders for the 19 RecoverBOX screenshots.
+The following section contains placeholders for 19 RecoverBOX screenshots.
 
-Place the images inside docs/screenshots/ using the filenames below, or update the paths to match your actual filenames.
+Place your screenshots inside docs/screenshots/ using the filenames below. Update the paths if your actual filenames differ.
 
 1. Dashboard
 
@@ -260,20 +258,18 @@ Independent local recovery	Under development
 
 🔮 Future Improvements
 
-Potential areas for further development include:
-
-* Completing independent local backup and recovery workflows.
-* Improving automated backup scheduling.
-* Expanding recovery testing.
-* Improving monitoring and alerting.
-* Enhancing backup retention management.
-* Adding more comprehensive failure and recovery scenarios.
+* Complete independent local backup and recovery workflows.
+* Improve automated backup scheduling.
+* Expand recovery testing.
+* Improve monitoring and alerting.
+* Enhance backup retention management.
+* Add more comprehensive failure and recovery scenarios.
 
 ⸻
 
 📂 Repository
 
-GitHub: https://github.com/heyrevath
+GitHub: github.com/heyrevath
 
 ⸻
 
@@ -281,4 +277,4 @@ GitHub: https://github.com/heyrevath
 
 Revath Krishna
 
-Cloud Computing | AWS | Linux | Docker | Disaster Recovery
+Cloud Computing · AWS · Linux · Docker · Disaster Recovery
