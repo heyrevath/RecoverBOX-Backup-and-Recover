@@ -96,8 +96,7 @@ Monitoring	Amazon CloudWatch
 Container Image Registry	GitHub Container Registry
 
 ## Architecture Diagram
-
-<img width="700" height="450" alt="01-dashboard-overview" src="https://github.com/user-attachments/assets/e8eccb1d-8aba-4367-8f50-94e7f1d009e6" />
+<img width="750" height="450" alt="ArchitectureDiagramRecoverBOX" src="https://github.com/user-attachments/assets/73908624-3167-4f70-a7bf-3380cb200909" />
 
 ---
 
