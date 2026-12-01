@@ -1,14 +1,12 @@
-RecoverBOX — Cloud Backup & Disaster Recovery Platform
+RecoverBOX – Cloud Backup & Disaster Recovery Platform
 
 RecoverBOX is a cloud-based backup and disaster recovery platform designed to manage document storage, create backups, verify data integrity, and restore backed-up files.
 
-The project combines a React-based frontend, a Node.js backend, Docker containerization, and AWS infrastructure to demonstrate practical cloud administration, storage management, backup operations, and disaster recovery.
-
-The project also implements SHA-256 checksum verification to validate the integrity of restored files.
+The project combines a React-based frontend, Node.js backend, Docker containerization, and AWS infrastructure to demonstrate practical cloud administration, storage management, backup operations, and disaster recovery.
 
 ⸻
 
-Project Overview
+🚀 Project Overview
 
 RecoverBOX was developed to explore and demonstrate important cloud infrastructure and disaster recovery concepts, including:
 
@@ -17,16 +15,14 @@ RecoverBOX was developed to explore and demonstrate important cloud infrastructu
 * SHA-256 data integrity verification.
 * File restoration and recovery.
 * AWS infrastructure integration.
-* Application health and monitoring.
+* Application health monitoring.
 * Containerized application deployment.
 
-The project has been deployed and tested using AWS infrastructure.
-
-Current development status: The AWS-backed implementation has been tested. An independent local version is under development and is not yet considered a completed alternative to the AWS deployment.
+Current Status: The AWS-backed implementation has been deployed and tested. An independent local version is currently under development and is not yet considered a completed alternative to the AWS deployment.
 
 ⸻
 
-Key Features
+✨ Key Features
 
 1. Dashboard
 
@@ -57,18 +53,19 @@ A successful recovery test confirmed that two restored files had matching SHA-25
 
 The application includes a recovery workflow for restoring backed-up files.
 
-An AWS-backed recovery test successfully restored two files:
+Verified AWS-backed recovery test results:
 
-* Files restored: 2
-* Files skipped: 0
-* Files failed: 0
-* SHA-256 verification: Passed for both files
+Metric	Result
+Files restored	2
+Files skipped	0
+Files failed	0
+SHA-256 verification	Passed for both files
 
 6. Monitoring and Health Checks
 
-The backend provides health and monitoring endpoints used to check application availability and operational status.
-
-AWS infrastructure monitoring was also configured using Amazon CloudWatch.
+* Backend health and monitoring endpoints.
+* Application availability checks.
+* AWS infrastructure monitoring configured through Amazon CloudWatch.
 
 7. Authentication
 
@@ -78,7 +75,7 @@ Unauthenticated access to protected file endpoints was tested and returned HTTP 
 
 ⸻
 
-Architecture
+🏗️ Architecture
 
 RecoverBOX uses a frontend-backend architecture supported by Docker and AWS infrastructure.
 
@@ -98,11 +95,9 @@ Container Image Registry	GitHub Container Registry
 
 Architecture Diagram
 
-<!-- Add the RecoverBOX architecture diagram here -->
-
 ⸻
 
-AWS Infrastructure
+☁️ AWS Infrastructure
 
 The AWS-backed implementation uses the following services:
 
@@ -118,16 +113,16 @@ Infrastructure Details
 * Application deployed on an Ubuntu EC2 instance.
 * Persistent EBS storage mounted for application data.
 * S3 bucket configured for backup storage.
-* S3 public access blocked.
+* S3 Block Public Access enabled.
 * S3 bucket versioning enabled.
 * IAM role used for EC2 access to AWS services.
 * CloudWatch configured for infrastructure monitoring.
 
-AWS Region: ap-south-1 (Asia Pacific — Mumbai)
+AWS Region: ap-south-1 (Asia Pacific – Mumbai)
 
 ⸻
 
-Backup and Recovery Workflow
+🔄 Backup and Recovery Workflow
 
 The main backup and recovery workflow follows these stages:
 
@@ -143,7 +138,7 @@ The AWS-backed recovery workflow has been tested successfully with two restored 
 
 ⸻
 
-SHA-256 Integrity Verification
+🔐 SHA-256 Integrity Verification
 
 SHA-256 is a cryptographic hashing algorithm that produces a 256-bit hash, generally represented as a 64-character hexadecimal string.
 
@@ -159,7 +154,7 @@ This provides a practical way to detect accidental changes or corruption during 
 
 ⸻
 
-Containerization and CI/CD
+🐳 Containerization and CI/CD
 
 RecoverBOX uses Docker to package its frontend and backend services.
 
@@ -169,7 +164,7 @@ This supports consistent application deployment without requiring the applicatio
 
 ⸻
 
-Local Version — Under Development
+💻 Local Version – Under Development
 
 An independent local version of RecoverBOX is currently under development.
 
@@ -183,7 +178,7 @@ Until those workflows are completed and verified, the AWS-backed deployment rema
 
 ⸻
 
-Security Considerations
+🛡️ Security Considerations
 
 The implementation includes the following security measures:
 
@@ -193,15 +188,15 @@ The implementation includes the following security measures:
 * Authentication protects backend API operations.
 * SHA-256 checksums support file integrity verification.
 
-No AWS access keys or other sensitive credentials should be committed to the repository.
+Important: AWS access keys and other sensitive credentials should never be committed to the repository.
 
 ⸻
 
-Screenshots
+📸 Application Screenshots
 
-The following section contains placeholders for the 19 RecoverBOX application screenshots.
+The following section contains placeholders for the 19 RecoverBOX screenshots.
 
-Place the images inside docs/screenshots/ and use the corresponding filenames below, or update the paths to match your actual filenames.
+Place the images inside docs/screenshots/ using the filenames below, or update the paths to match your actual filenames.
 
 1. Dashboard
 
@@ -243,9 +238,9 @@ Place the images inside docs/screenshots/ and use the corresponding filenames be
 
 ⸻
 
-Project Status
+📊 Project Status
 
-Area	Status
+Component	Status
 React frontend	Implemented
 Node.js / Express backend	Implemented
 Authentication	Implemented and tested
@@ -263,7 +258,7 @@ Independent local recovery	Under development
 
 ⸻
 
-Future Improvements
+🔮 Future Improvements
 
 Potential areas for further development include:
 
@@ -276,11 +271,13 @@ Potential areas for further development include:
 
 ⸻
 
-Repository
+📂 Repository
 
 GitHub: https://github.com/heyrevath
 
-Author
+⸻
+
+👨‍💻 Author
 
 Revath Krishna
 
