@@ -4,7 +4,7 @@ RecoverBOX is a cloud-based backup and disaster recovery platform designed to ma
 
 The project combines a React-based frontend, Node.js backend, Docker containerization, and AWS infrastructure to demonstrate practical cloud administration, storage management, backup operations, and disaster recovery.
 
-⸻
+---
 
 ## Project Overview
 
@@ -20,7 +20,7 @@ RecoverBOX demonstrates important cloud infrastructure and disaster recovery con
 
 Current Status: The AWS-backed implementation has been deployed and tested. An independent local version is currently under development.
 
-⸻
+---
 
 ## Key Features
 
@@ -73,7 +73,7 @@ The backend uses authentication to protect application API operations.
 
 Unauthenticated access to protected file endpoints was tested and returned HTTP 401.
 
-⸻
+---
 
 ## Architecture
 
@@ -95,7 +95,9 @@ Container Image Registry	GitHub Container Registry
 
 ## Architecture Diagram
 
-⸻
+<img width="700" height="450" alt="01-dashboard-overview" src="https://github.com/user-attachments/assets/e8eccb1d-8aba-4367-8f50-94e7f1d009e6" />
+
+---
 
 ## AWS Infrastructure
 
@@ -120,7 +122,7 @@ Amazon CloudWatch	Supports infrastructure monitoring
 
 *AWS Region: ap-south-1 (Asia Pacific – Mumbai)*
 
-⸻
+---
 
 ## 🔄 Backup and Recovery Workflow
 
@@ -134,7 +136,7 @@ Amazon CloudWatch	Supports infrastructure monitoring
 
 The AWS-backed recovery workflow has been tested successfully with two restored files and matching SHA-256 checksums.
 
-⸻
+---
 
 ## SHA-256 Integrity Verification
 
@@ -150,7 +152,7 @@ If the original and restored files produce identical SHA-256 hashes, their conte
 
 This provides a practical way to detect accidental changes or corruption during backup and recovery operations.
 
-⸻
+---
 
 ## Containerization and CI/CD
 
@@ -160,7 +162,7 @@ The project also uses GitHub Container Registry (GHCR) to store container images
 
 This supports consistent application deployment across environments.
 
-⸻
+---
 
 ## Local Version – Under Development
 
@@ -174,7 +176,7 @@ The local version is not yet complete. Local end-to-end backup discovery and res
 
 Until those workflows are completed and verified, the AWS-backed deployment remains the validated disaster recovery implementation.
 
-⸻
+---
 
 ## Security Considerations
 
@@ -188,7 +190,7 @@ The implementation includes the following security measures:
 
 Important: AWS access keys and other sensitive credentials should never be committed to the repository.
 
-⸻
+---
 
 ## Application Screenshots
 
@@ -234,7 +236,7 @@ Place your screenshots inside docs/screenshots/ using the filenames below. Updat
 
 19. Docker Deployment
 
-⸻
+---
 
 ## Project Status
 
@@ -254,7 +256,7 @@ Docker containerization	Implemented
 GHCR container images	Available
 Independent local recovery	Under development
 
-⸻
+---
 
 ## Future Improvements
 
@@ -265,6 +267,6 @@ Independent local recovery	Under development
 * Enhance backup retention management.
 * Add more comprehensive failure and recovery scenarios.
 
-
+---
 
 
