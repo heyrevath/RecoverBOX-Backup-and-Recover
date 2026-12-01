@@ -6,7 +6,7 @@ The project combines a React-based frontend, Node.js backend, Docker containeriz
 
 ⸻
 
-🚀 Project Overview
+## Project Overview
 
 RecoverBOX demonstrates important cloud infrastructure and disaster recovery concepts:
 
@@ -22,26 +22,26 @@ Current Status: The AWS-backed implementation has been deployed and tested. An i
 
 ⸻
 
-✨ Key Features
+## Key Features
 
-1. Dashboard
+**1. Dashboard** 
 
 Provides an application dashboard for accessing RecoverBOX functionality and viewing available operational information.
 
-2. File Management
+**2. File Management**
 
 * Upload files through the application.
 * Retrieve and list stored files.
 * Delete stored files.
 * Backend integration with cloud storage.
 
-3. Backup Management
+**3. Backup Management**
 
 * Create backups of stored files.
 * Maintain backup records.
 * Access backup-related operations through the application backend.
 
-4. SHA-256 Integrity Verification
+**4. SHA-256 Integrity Verification**
 
 RecoverBOX uses SHA-256 checksums to verify file integrity during recovery.
 
@@ -49,7 +49,7 @@ The system calculates and compares file hashes to determine whether restored fil
 
 A successful recovery test confirmed that two restored files had matching SHA-256 hashes.
 
-5. Disaster Recovery
+**5. Disaster Recovery**
 
 The application includes a recovery workflow for restoring backed-up files.
 
@@ -61,13 +61,13 @@ Files skipped	0
 Files failed	0
 SHA-256 verification	Passed for both files
 
-6. Monitoring and Health Checks
+**6. Monitoring and Health Checks**
 
 * Backend health and monitoring endpoints.
 * Application availability checks.
 * AWS infrastructure monitoring configured through Amazon CloudWatch.
 
-7. Authentication
+**7. Authentication**
 
 The backend uses authentication to protect application API operations.
 
@@ -75,11 +75,11 @@ Unauthenticated access to protected file endpoints was tested and returned HTTP 
 
 ⸻
 
-🏗️ Architecture
+## Architecture
 
 RecoverBOX uses a frontend-backend architecture supported by Docker and AWS infrastructure.
 
-Application Components
+**Application Components**
 
 Component	Technology
 Frontend	React, TypeScript, Vite
@@ -93,11 +93,11 @@ Identity and Access Management	AWS IAM
 Monitoring	Amazon CloudWatch
 Container Image Registry	GitHub Container Registry
 
-Architecture Diagram
+## Architecture Diagram
 
 ⸻
 
-☁️ AWS Infrastructure
+## AWS Infrastructure
 
 The AWS-backed implementation uses the following services:
 
@@ -108,7 +108,7 @@ Amazon S3	Stores cloud backup data
 AWS IAM	Controls application access to AWS resources
 Amazon CloudWatch	Supports infrastructure monitoring
 
-Infrastructure Details
+## Infrastructure Details
 
 * Application deployed on an Ubuntu EC2 instance.
 * Persistent EBS storage mounted for application data.
@@ -118,11 +118,11 @@ Infrastructure Details
 * IAM role used for EC2 access to AWS services.
 * CloudWatch configured for infrastructure monitoring.
 
-AWS Region: ap-south-1 (Asia Pacific – Mumbai)
+*AWS Region: ap-south-1 (Asia Pacific – Mumbai)*
 
 ⸻
 
-🔄 Backup and Recovery Workflow
+## 🔄 Backup and Recovery Workflow
 
 1. A user uploads a document through the application.
 2. The backend processes the request and stores the document.
@@ -136,7 +136,7 @@ The AWS-backed recovery workflow has been tested successfully with two restored 
 
 ⸻
 
-🔐 SHA-256 Integrity Verification
+## SHA-256 Integrity Verification
 
 SHA-256 is a cryptographic hashing algorithm that produces a 256-bit hash, generally represented as a 64-character hexadecimal string.
 
@@ -152,7 +152,7 @@ This provides a practical way to detect accidental changes or corruption during 
 
 ⸻
 
-🐳 Containerization and CI/CD
+## Containerization and CI/CD
 
 RecoverBOX uses Docker to package its frontend and backend services.
 
@@ -162,7 +162,7 @@ This supports consistent application deployment across environments.
 
 ⸻
 
-💻 Local Version – Under Development
+## Local Version – Under Development
 
 An independent local version of RecoverBOX is currently under development.
 
@@ -176,7 +176,7 @@ Until those workflows are completed and verified, the AWS-backed deployment rema
 
 ⸻
 
-🛡️ Security Considerations
+## Security Considerations
 
 The implementation includes the following security measures:
 
@@ -190,7 +190,7 @@ Important: AWS access keys and other sensitive credentials should never be commi
 
 ⸻
 
-📸 Application Screenshots
+## Application Screenshots
 
 The following section contains placeholders for 19 RecoverBOX screenshots.
 
@@ -236,7 +236,7 @@ Place your screenshots inside docs/screenshots/ using the filenames below. Updat
 
 ⸻
 
-📊 Project Status
+## Project Status
 
 Component	Status
 React frontend	Implemented
@@ -256,7 +256,7 @@ Independent local recovery	Under development
 
 ⸻
 
-🔮 Future Improvements
+## Future Improvements
 
 * Complete independent local backup and recovery workflows.
 * Improve automated backup scheduling.
@@ -265,16 +265,6 @@ Independent local recovery	Under development
 * Enhance backup retention management.
 * Add more comprehensive failure and recovery scenarios.
 
-⸻
 
-📂 Repository
 
-GitHub: github.com/heyrevath
 
-⸻
-
-👨‍💻 Author
-
-Revath Krishna
-
-Cloud Computing · AWS · Linux · Docker · Disaster Recovery
