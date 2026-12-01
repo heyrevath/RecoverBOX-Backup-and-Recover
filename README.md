@@ -2,6 +2,8 @@
 
 RecoverBOX is a cloud-based backup and disaster recovery platform designed to manage document storage, create backups, verify data integrity, and restore backed-up files.
 
+<img width="750" height="450" alt="01-dashboard" src="https://github.com/user-attachments/assets/77efbfbe-56c5-4b28-9647-6cf44431d434" />
+
 The project combines a React-based frontend, Node.js backend, Docker containerization, and AWS infrastructure to demonstrate practical cloud administration, storage management, backup operations, and disaster recovery.
 
 ---
@@ -124,7 +126,7 @@ Amazon CloudWatch	Supports infrastructure monitoring
 
 ---
 
-## 🔄 Backup and Recovery Workflow
+## Backup and Recovery Workflow
 
 1. A user uploads a document through the application.
 2. The backend processes the request and stores the document.
@@ -199,42 +201,61 @@ The following section contains placeholders for 19 RecoverBOX screenshots.
 Place your screenshots inside docs/screenshots/ using the filenames below. Update the paths if your actual filenames differ.
 
 1. Dashboard
+<img width="750" height="450" alt="01-dashboard" src="https://github.com/user-attachments/assets/42fee52b-e016-47b3-955d-441183afe3d0" />
 
-2. Operational Overview
+2. Document Management & Upload
+<img width="750" height="450" alt="02-file-management" src="https://github.com/user-attachments/assets/da5d9679-5fcc-4793-9816-6dfaa38110fc" />
 
-3. File Management
+3. Backup Management & S3 Snapshots
+<img width="750" height="450" alt="03-backup-management" src="https://github.com/user-attachments/assets/b7e2667a-d9e8-4b71-8980-78aa247385b8" />
 
-4. File Upload
+4. Disaster Recovery & S3 Restore Interface
+<img width="750" height="450" alt="04-recovery-interface png " src="https://github.com/user-attachments/assets/0d2a9d67-0b11-46e4-96da-bdf06a3a8528" />
 
-5. File Details
+5. CloudWatch Monitoring Dashboard
+<img width="750" height="450" alt="05-monitoring-dashboard png " src="https://github.com/user-attachments/assets/669beeed-486d-4eda-bce7-b86f495e6c63" />
 
-6. Backup Management
+6. AWS EC2 Instance Configuration
+<img width="750" height="450" alt="06-ec2-instance" src="https://github.com/user-attachments/assets/4423a799-4457-4f04-9bd0-2feb7d36d131" />
 
-7. Backup Creation
+7. AWS EBS Encrypted Volume
+<img width="750" height="450" alt="07-ebs-volume" src="https://github.com/user-attachments/assets/943ab2b7-3ffc-4f5c-a56a-25647b866409" />
 
-8. Backup History
+8. Amazon S3 Backup Bucket
+<img width="750" height="450" alt="08-s3-backup-bucket" src="https://github.com/user-attachments/assets/98277163-389f-4e81-b236-9b93a939bae8" />
 
-9. Backup Verification
+9. Amazon CloudWatch Alarms
+<img width="750" height="450" alt="09-cloudwatch" src="https://github.com/user-attachments/assets/a73d777f-d65e-4cc0-84bc-410091703ae8" />
 
-10. SHA-256 Integrity Verification
+10. AWS IAM Role & Policies
+<img width="750" height="450" alt="10-iam-configuration" src="https://github.com/user-attachments/assets/9a0294aa-c8fb-4ea3-8b65-d8997de40596" />
 
-11. Disaster Recovery
+11. Docker Containers Deployment 
+<img width="750" height="450" alt="11-docker-containers" src="https://github.com/user-attachments/assets/e6d42f6d-b637-4fed-86e7-fcea3c5f347e" />
 
-12. Recovery Configuration
+12. EBS Volume Mount Verification
+<img width="750" height="450" alt="12-ebs-mount-verification" src="https://github.com/user-attachments/assets/7a321109-c3d7-4b29-a4d7-d02d2ae57c70" />
 
-13. Recovery Execution
+13. S3 Backup CLI Verification
+<img width="750" height="450" alt="13-s3-backup-verification" src="https://github.com/user-attachments/assets/77c94862-5a54-4d8b-b8c0-698e6d78f319" />
 
-14. Recovery Results
+14. IAM Role Identity Verification (STS) 
+<img width="750" height="450" alt="14-iam-identity-verification" src="https://github.com/user-attachments/assets/ea2df60c-79be-49b3-bc99-9f9db3081a70" />
 
-15. Monitoring Dashboard
+15. Application API Health Check
+<img width="750" height="450" alt="15-application-health-check" src="https://github.com/user-attachments/assets/92939831-a1b3-4059-9c73-f9499d49e9ab" />
 
-16. System Health
+16. GitHub Actions CI/CD Deployment 
+<img width="750" height="450" alt="16-github-actions-deployment" src="https://github.com/user-attachments/assets/567622d5-c268-4223-a182-2e194b30dad8" />
 
-17. Activity Logs
+17. Automated S3 Backup Execution
+<img width="750" height="450" alt="17-backup-execution" src="https://github.com/user-attachments/assets/3da1bd06-2778-459c-93a5-23ce0114a105" />
 
-18. Application Settings
+18. S3 Disaster Recovery Restore Test
+<img width="750" height="450" alt="18-recovery-test" src="https://github.com/user-attachments/assets/a409f53c-499d-49d9-b0f0-563bcb940b50" />
 
-19. Docker Deployment
+19. SHA-256 & Byte-Level Recovery Verification
+<img width="750" height="450" alt="19-recovery-verification" src="https://github.com/user-attachments/assets/dc3aa5e4-257e-44df-a1fc-87d37125513c" />
 
 ---
 
