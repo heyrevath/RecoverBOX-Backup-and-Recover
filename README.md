@@ -171,15 +171,17 @@ RecoverBOX integrates with Amazon CloudWatch and Amazon SNS to monitor the healt
 
 **Monitored CloudWatch Alarms**
 Seven active CloudWatch alarms continuously evaluate both OS-level metrics (published via the CloudWatch Agent under the RecoverBox namespace) and native AWS EC2 metrics: 
-• Custom Storage & Memory Metrics (RecoverBox namespace) 
-• RecoverBox-AppData-Disk (RecoverBox/disk_used_percent): Tracks disk utilization on the mounted EBS application data volume (/srv/app-data, nvme1n1, ext4). 
-• RecoverBox-Root-Disk (RecoverBox/disk_used_percent): Tracks root filesystem utilization (/, nvme0n1p1, ext4). 
-• RecoverBox-High-Memory (RecoverBox/mem_used_percent): Monitors host memory usage on the production instance. 
-• EC2 & EBS Health Metrics (AWS/EC2 namespace) 
-• recoverbox-high-cpu-alarm (AWS/EC2/CPUUtilization): Detects elevated CPU usage on recoverbox-server. 
-• StatusCheckFailed_AttachedEBS (AWS/EC2/StatusCheckFailed_AttachedEBS): Monitors attached EBS volume health and reachability. 
-• recoverbox-ec2-instance-health-alarm (AWS/EC2/StatusCheckFailed_Instance): Detects instance-level status check failures. 
-• recoverbox-ec2-system-health-alarm (AWS/EC2/StatusCheckFailed_System): Detects underlying AWS host or system status check failures. 
+
+Custom Storage & Memory Metrics (RecoverBox namespace) 
+* RecoverBox-AppData-Disk (RecoverBox/disk_used_percent): Tracks disk utilization on the mounted EBS application data volume (/srv/app-data, nvme1n1, ext4). 
+* RecoverBox-Root-Disk (RecoverBox/disk_used_percent): Tracks root filesystem utilization (/, nvme0n1p1, ext4). 
+* RecoverBox-High-Memory (RecoverBox/mem_used_percent): Monitors host memory usage on the production instance.
+  
+EC2 & EBS Health Metrics (AWS/EC2 namespace) 
+* recoverbox-high-cpu-alarm (AWS/EC2/CPUUtilization): Detects elevated CPU usage on recoverbox-server. 
+* StatusCheckFailed_AttachedEBS (AWS/EC2/StatusCheckFailed_AttachedEBS): Monitors attached EBS volume health and reachability. 
+* recoverbox-ec2-instance-health-alarm (AWS/EC2/StatusCheckFailed_Instance): Detects instance-level status check failures. 
+* recoverbox-ec2-system-health-alarm (AWS/EC2/StatusCheckFailed_System): Detects underlying AWS host or system status check failures. 
 
 <img width="750" height="450" alt="logs(1)" src="https://github.com/user-attachments/assets/386be6cb-888a-4ee4-95b4-054fa9dd3fee" />
 
