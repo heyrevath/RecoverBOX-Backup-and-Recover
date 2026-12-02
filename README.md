@@ -186,6 +186,7 @@ EC2 & EBS Health Metrics (AWS/EC2 namespace)
 <img width="750" height="450" alt="logs(1)" src="https://github.com/user-attachments/assets/386be6cb-888a-4ee4-95b4-054fa9dd3fee" />
 
 **Amazon SNS Alerting**
+
 <img width="750" height="250" alt="SNS Confirmstion" src="https://github.com/user-attachments/assets/537ab6ce-c5a0-4b68-94fd-b5278ffb4434" />
 
 * CloudWatch alarms are connected to the recoverbox-alerts Amazon SNS topic to trigger automated alert notifications whenever a metric crosses its configured threshold or a status check fails.
