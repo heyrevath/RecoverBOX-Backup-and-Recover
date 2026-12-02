@@ -165,6 +165,33 @@ This supports consistent application deployment across environments.
 
 ---
 
+## CloudWatch Monitoring and SNS Alerting
+RecoverBOX integrates with Amazon CloudWatch and Amazon SNS to monitor the health, resource usage, and storage status of the production EC2 instance (recoverbox-server) in *ap-south-1*. Live alarm states, EC2 instance statuses, backup and recovery job counts, and backend operational logs are surfaced directly inside the application dashboard. 
+
+
+**Monitored CloudWatch Alarms**
+Seven active CloudWatch alarms continuously evaluate both OS-level metrics (published via the CloudWatch Agent under the RecoverBox namespace) and native AWS EC2 metrics: 
+• Custom Storage & Memory Metrics (RecoverBox namespace) 
+• RecoverBox-AppData-Disk (RecoverBox/disk_used_percent): Tracks disk utilization on the mounted EBS application data volume (/srv/app-data, nvme1n1, ext4). 
+• RecoverBox-Root-Disk (RecoverBox/disk_used_percent): Tracks root filesystem utilization (/, nvme0n1p1, ext4). 
+• RecoverBox-High-Memory (RecoverBox/mem_used_percent): Monitors host memory usage on the production instance. 
+• EC2 & EBS Health Metrics (AWS/EC2 namespace) 
+• recoverbox-high-cpu-alarm (AWS/EC2/CPUUtilization): Detects elevated CPU usage on recoverbox-server. 
+• StatusCheckFailed_AttachedEBS (AWS/EC2/StatusCheckFailed_AttachedEBS): Monitors attached EBS volume health and reachability. 
+• recoverbox-ec2-instance-health-alarm (AWS/EC2/StatusCheckFailed_Instance): Detects instance-level status check failures. 
+• recoverbox-ec2-system-health-alarm (AWS/EC2/StatusCheckFailed_System): Detects underlying AWS host or system status check failures. 
+
+<img width="750" height="450" alt="logs(1)" src="https://github.com/user-attachments/assets/386be6cb-888a-4ee4-95b4-054fa9dd3fee" />
+
+**Amazon SNS Alerting**
+• CloudWatch alarms are connected to the recoverbox-alerts Amazon SNS topic to trigger automated alert notifications whenever a metric crosses its configured threshold or a status check fails.
+• This provides immediate visibility into disk capacity pressure on /srv/app-data, memory or CPU spikes, and EC2 or attached EBS failures, helping ensure backup and recovery operations remain reliable. 
+Dashboard Observability
+• Displays live EC2 infrastructure status in ap-south-1, separating the active production server (recoverbox-server, t3.micro) from stopped recovery and test instances. 
+• Aggregates CloudWatch alarm states alongside backup/recovery job totals and backend application error logs in a single view. 
+
+---
+
 ## Local Version – Under Development
 
 An independent local version of RecoverBOX is currently under development.
