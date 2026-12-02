@@ -189,10 +189,11 @@ EC2 & EBS Health Metrics (AWS/EC2 namespace)
 
 <img width="750" height="250" alt="SNS Confirmstion" src="https://github.com/user-attachments/assets/537ab6ce-c5a0-4b68-94fd-b5278ffb4434" />
 
+
 * CloudWatch alarms are connected to the recoverbox-alerts Amazon SNS topic to trigger automated alert notifications whenever a metric crosses its configured threshold or a status check fails.
 * This provides immediate visibility into disk capacity pressure on /srv/app-data, memory or CPU spikes, and EC2 or attached EBS failures, helping ensure backup and recovery operations remain reliable.
   
-Dashboard Observability
+**Dashboard Observability**
 * Displays live EC2 infrastructure status in *ap-south-1*, separating the active production server (recoverbox-server, t3.micro) from stopped recovery and test instances. 
 * Aggregates CloudWatch alarm states alongside backup/recovery job totals and backend application error logs in a single view. 
 
